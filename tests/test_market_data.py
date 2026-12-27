@@ -1,982 +1,541 @@
 import asyncio
 
+import httpx
 import pytest
 
-from data.market_data import (
-    MarketDataClient,
-    MarketDataError,
-)
+from data.market_data import MarketDataClient, MarketDataError
 
 
-# ============================================================
-# MOCK MARKET DATA CLIENT
-# ============================================================
-
-class MockMarketDataClient(MarketDataClient):
-
-    def __init__(self, response=None):
-
-        super().__init__(
-            api_key="test-api-key",
-        )
-
-        self.response = response or {}
-
-        self.requests = []
-
-    async def _get(
-        self,
-        endpoint,
-        params=None,
-    ):
-
-        self.requests.append({
-            "endpoint": endpoint,
-            "params": params,
-        })
-
-        return self.response
+API_KEY = "test_otcharts_key"
 
 
-# ============================================================
-# TEST DATA
-# ============================================================
+def make_client(handler):
+    transport = httpx.MockTransport(handler)
 
-def make_candles(
-    count=100,
-    start=1700000000,
-    interval=60,
-):
-
-    candles = []
-
-    price = 1.1000
-
-    for index in range(count):
-
-        open_price = price
-
-        close_price = price + 0.0002
-
-        high_price = close_price + 0.0001
-
-        low_price = open_price - 0.0001
-
-        candles.append({
-            "time": start + (index * interval),
-            "open": open_price,
-            "high": high_price,
-            "low": low_price,
-            "close": close_price,
-        })
-
-        price = close_price
-
-    return candles
-
-
-def make_client(candles=None):
-
-    response = {
-        "candles": (
-            candles
-            if candles is not None
-            else make_candles()
-        )
-    }
-
-    return MockMarketDataClient(
-        response=response
+    http_client = httpx.AsyncClient(
+        transport=transport,
+        base_url="https://otcharts.com",
     )
 
-
-# ============================================================
-# INITIALIZATION TESTS
-# ============================================================
-
-def test_client_initialization():
-
-    client = MarketDataClient(
-        api_key="test-key",
-    )
-
-    assert client.api_key == "test-key"
-
-    assert client.timeout == 15.0
-
-
-def test_custom_timeout():
-
-    client = MarketDataClient(
-        timeout=30,
-    )
-
-    assert client.timeout == 30
-
-
-@pytest.mark.parametrize(
-    "timeout",
-    [
-        0,
-        -1,
-        float("inf"),
-        float("nan"),
-        True,
-        "15",
-        None,
-    ],
-)
-def test_invalid_timeout_rejected(timeout):
-
-    if timeout is None:
-        return
-
-    with pytest.raises(ValueError):
-
-        MarketDataClient(
-            timeout=timeout
-        )
-
-
-# ============================================================
-# HEADER TESTS
-# ============================================================
-
-def test_headers_include_authorization():
-
-    client = MarketDataClient(
-        api_key="test-key",
-    )
-
-    headers = client._headers()
-
-    assert headers["Authorization"] == (
-        "Bearer test-key"
-    )
-
-    assert headers["Accept"] == "application/json"
-
-
-def test_headers_without_api_key():
-
-    client = MarketDataClient(
-        api_key="",
-    )
-
-    headers = client._headers()
-
-    assert "Authorization" not in headers
-
-
-# ============================================================
-# MARKET VALIDATION
-# ============================================================
-
-@pytest.mark.parametrize(
-    "market, expected",
-    [
-        ("OTC", "OTC"),
-        ("NORMAL", "NORMAL"),
-        ("otc", "OTC"),
-        (" normal ", "NORMAL"),
-    ],
-)
-def test_market_normalization(market, expected):
-
-    assert MarketDataClient.normalize_market(
-        market
-    ) == expected
-
-
-@pytest.mark.parametrize(
-    "market",
-    [
-        "INVALID",
-        "",
-        None,
-        123,
-        [],
-    ],
-)
-def test_invalid_market_rejected(market):
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient.normalize_market(
-            market
-        )
-
-
-# ============================================================
-# TIMEFRAME VALIDATION
-# ============================================================
-
-@pytest.mark.parametrize(
-    "timeframe, expected",
-    [
-        ("5s", "5s"),
-        ("15s", "15s"),
-        ("30s", "30s"),
-        ("1m", "1m"),
-        ("2m", "2m"),
-        ("3m", "3m"),
-        ("5m", "5m"),
-        ("1M", "1m"),
-    ],
-)
-def test_timeframe_normalization(
-    timeframe,
-    expected,
-):
-
-    assert MarketDataClient.normalize_timeframe(
-        timeframe
-    ) == expected
-
-
-@pytest.mark.parametrize(
-    "timeframe",
-    [
-        "10s",
-        "10m",
-        "1h",
-        "",
-        None,
-        60,
-    ],
-)
-def test_invalid_timeframe_rejected(timeframe):
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient.normalize_timeframe(
-            timeframe
-        )
-
-
-# ============================================================
-# SYMBOL VALIDATION
-# ============================================================
-
-def test_symbol_normalization():
-
-    assert MarketDataClient.normalize_symbol(
-        " EURUSD "
-    ) == "EURUSD"
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "",
-        "   ",
-        None,
-        123,
-        [],
-        "EUR USD",
-        "A" * 41,
-    ],
-)
-def test_invalid_symbol_rejected(symbol):
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient.normalize_symbol(
-            symbol
-        )
-
-
-# ============================================================
-# NUMERIC VALIDATION
-# ============================================================
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        float("nan"),
-        float("inf"),
-        float("-inf"),
-        "1.1000",
-        None,
-        True,
-    ],
-)
-def test_invalid_numeric_values_rejected(value):
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient._finite_number(
-            value,
-            "open",
-        )
-
-
-def test_valid_numeric_value():
-
-    result = MarketDataClient._finite_number(
-        1.1050,
-        "open",
-    )
-
-    assert result == 1.1050
-
-
-# ============================================================
-# TIMESTAMP VALIDATION
-# ============================================================
-
-def test_valid_timestamp():
-
-    timestamp = 1700000000
-
-    result = MarketDataClient._validate_timestamp(
-        timestamp
-    )
-
-    assert result == timestamp
-
-
-@pytest.mark.parametrize(
-    "timestamp",
-    [
-        0,
-        -1,
-        None,
-        "1700000000",
-        float("nan"),
-        float("inf"),
-        True,
-        1700000000.5,
-    ],
-)
-def test_invalid_timestamp_rejected(timestamp):
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient._validate_timestamp(
-            timestamp
-        )
-
-
-# ============================================================
-# OHLC CANDLE VALIDATION
-# ============================================================
-
-def test_valid_candle():
-
-    candle = {
-        "time": 1700000000,
+    return MarketDataClient(
+        api_key=API_KEY,
+        http_client=http_client,
+    ), http_client
+
+
+def valid_candle(timestamp):
+    return {
+        "time": timestamp,
         "open": 1.1000,
         "high": 1.1020,
         "low": 1.0990,
         "close": 1.1010,
+        "volume": 100,
     }
 
-    result = MarketDataClient._validate_candle(
-        candle
-    )
 
-    assert result["time"] == 1700000000
-
-    assert result["open"] == 1.1000
-
-    assert result["high"] == 1.1020
-
-    assert result["low"] == 1.0990
-
-    assert result["close"] == 1.1010
+def test_market_venue_mapping():
+    assert MarketDataClient.VENUES["OTC"] == "otc"
+    assert MarketDataClient.VENUES["NORMAL"] == "po_live"
 
 
-def test_missing_candle_field_rejected():
+def test_timeframe_mapping():
+    assert MarketDataClient.TIMEFRAMES["1m"] == 60
+    assert MarketDataClient.TIMEFRAMES["5m"] == 300
+    assert MarketDataClient.TIMEFRAMES["1h"] == 3600
 
-    candle = {
-        "time": 1700000000,
-        "open": 1.1000,
-        "high": 1.1020,
-        "low": 1.0990,
-    }
+
+def test_validate_market():
+    assert MarketDataClient._validate_market("otc") == "OTC"
+    assert MarketDataClient._validate_market(" normal ") == "NORMAL"
 
     with pytest.raises(MarketDataError):
-
-        MarketDataClient._validate_candle(
-            candle
-        )
+        MarketDataClient._validate_market("INVALID")
 
 
-def test_non_dictionary_candle_rejected():
+def test_validate_symbol():
+    assert MarketDataClient._validate_symbol("EURUSD_otc") == "EURUSD_otc"
 
     with pytest.raises(MarketDataError):
-
-        MarketDataClient._validate_candle(
-            "invalid"
-        )
-
-
-def test_high_below_low_rejected():
-
-    candle = {
-        "time": 1700000000,
-        "open": 1.1000,
-        "high": 1.0980,
-        "low": 1.0990,
-        "close": 1.1010,
-    }
+        MarketDataClient._validate_symbol("")
 
     with pytest.raises(MarketDataError):
-
-        MarketDataClient._validate_candle(
-            candle
-        )
+        MarketDataClient._validate_symbol("x" * 41)
 
 
-def test_high_below_open_rejected():
-
-    candle = {
-        "time": 1700000000,
-        "open": 1.1050,
-        "high": 1.1020,
-        "low": 1.0990,
-        "close": 1.1010,
-    }
+def test_validate_timeframe():
+    assert MarketDataClient._validate_timeframe("1m") == 60
 
     with pytest.raises(MarketDataError):
+        MarketDataClient._validate_timeframe("7m")
 
-        MarketDataClient._validate_candle(
-            candle
-        )
 
+def test_validate_limit():
+    assert MarketDataClient._validate_limit(300) == 300
+    assert MarketDataClient._validate_limit(5000) == 5000
 
-def test_low_above_close_rejected():
-
-    candle = {
-        "time": 1700000000,
-        "open": 1.1000,
-        "high": 1.1050,
-        "low": 1.1020,
-        "close": 1.1010,
-    }
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient._validate_candle(
-            candle
-        )
-
-
-def test_zero_price_rejected():
-
-    candle = {
-        "time": 1700000000,
-        "open": 0,
-        "high": 1.1020,
-        "low": 0,
-        "close": 1.1010,
-    }
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient._validate_candle(
-            candle
-        )
-
-
-def test_negative_price_rejected():
-
-    candle = {
-        "time": 1700000000,
-        "open": -1,
-        "high": 1.1020,
-        "low": -2,
-        "close": 1.1010,
-    }
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient._validate_candle(
-            candle
-        )
-
-
-# ============================================================
-# GAP DETECTION
-# ============================================================
-
-def test_no_gaps_detected():
-
-    candles = make_candles(
-        count=5,
-        interval=60,
-    )
-
-    gaps = MarketDataClient._detect_gaps(
-        candles,
-        60,
-    )
-
-    assert gaps == 0
-
-
-def test_one_missing_candle_detected():
-
-    candles = make_candles(
-        count=5,
-        interval=60,
-    )
-
-    candles.pop(2)
-
-    gaps = MarketDataClient._detect_gaps(
-        candles,
-        60,
-    )
-
-    assert gaps == 1
-
-
-def test_multiple_missing_candles_detected():
-
-    candles = make_candles(
-        count=6,
-        interval=60,
-    )
-
-    candles.pop(2)
-    candles.pop(2)
-
-    gaps = MarketDataClient._detect_gaps(
-        candles,
-        60,
-    )
-
-    assert gaps == 2
-
-
-def test_misaligned_timestamps_rejected():
-
-    candles = make_candles(
-        count=5,
-        interval=60,
-    )
-
-    candles[2]["time"] += 10
-
-    with pytest.raises(MarketDataError):
-
-        MarketDataClient._detect_gaps(
-            candles,
-            60,
-        )
-
-
-# ============================================================
-# CANDLE RETRIEVAL
-# ============================================================
-
-def test_get_candles_success():
-
-    async def scenario():
-
-        client = make_client()
-
-        result = await client.get_candles(
-            symbol="EURUSD",
-            market="NORMAL",
-            timeframe="1m",
-            limit=100,
-        )
-
-        assert result["symbol"] == "EURUSD"
-
-        assert result["market"] == "NORMAL"
-
-        assert result["timeframe"] == "1m"
-
-        assert result["provider"] == "OTCHARTS"
-
-        assert result["count"] == 100
-
-        assert result["gaps"] == 0
-
-        assert result["signal_ready"] is False
-
-        assert len(result["candles"]) == 100
-
-    asyncio.run(scenario())
-
-
-def test_get_candles_sends_correct_parameters():
-
-    async def scenario():
-
-        client = make_client()
-
-        await client.get_candles(
-            symbol="EURUSD",
-            market="OTC",
-            timeframe="5m",
-            limit=200,
-        )
-
-        request = client.requests[0]
-
-        assert request["endpoint"] == "candles"
-
-        assert request["params"] == {
-            "venue": "otc",
-            "symbol": "EURUSD",
-            "tf": 300,
-            "limit": 200,
-        }
-
-    asyncio.run(scenario())
-
-
-def test_normal_market_uses_correct_venue():
-
-    async def scenario():
-
-        client = make_client()
-
-        await client.get_candles(
-            symbol="EURUSD",
-            market="NORMAL",
-            timeframe="1m",
-            limit=100,
-        )
-
-        assert client.requests[0]["params"]["venue"] == "po_live"
-
-    asyncio.run(scenario())
-
-
-def test_candles_are_sorted():
-
-    async def scenario():
-
-        candles = make_candles()
-
-        candles.reverse()
-
-        client = make_client(candles)
-
-        result = await client.get_candles(
-            "EURUSD",
-            "NORMAL",
-            "1m",
-            100,
-        )
-
-        timestamps = [
-            candle["time"]
-            for candle in result["candles"]
-        ]
-
-        assert timestamps == sorted(timestamps)
-
-    asyncio.run(scenario())
-
-
-def test_duplicate_timestamps_rejected():
-
-    async def scenario():
-
-        candles = make_candles()
-
-        candles[1]["time"] = candles[0]["time"]
-
-        client = make_client(candles)
-
+    for invalid in (0, 5001, -1, True, 1.5, "300"):
         with pytest.raises(MarketDataError):
-
-            await client.get_candles(
-                "EURUSD",
-                "NORMAL",
-                "1m",
-                100,
-            )
-
-    asyncio.run(scenario())
+            MarketDataClient._validate_limit(invalid)
 
 
-def test_missing_candles_are_reported():
+def test_missing_api_key():
+    client = MarketDataClient(api_key="")
 
-    async def scenario():
-
-        candles = make_candles()
-
-        candles.pop(10)
-
-        client = make_client(candles)
-
-        result = await client.get_candles(
-            "EURUSD",
-            "NORMAL",
-            "1m",
-            100,
-        )
-
-        assert result["gaps"] == 1
-
-    asyncio.run(scenario())
+    with pytest.raises(MarketDataError, match="not configured"):
+        asyncio.run(client.get_usage())
 
 
-def test_empty_candle_response_rejected():
+def test_validate_candle():
+    candle = MarketDataClient._validate_candle(
+        valid_candle(1700000000)
+    )
 
-    async def scenario():
+    assert candle["time"] == 1700000000
+    assert candle["close"] == 1.1010
+    assert candle["volume"] == 100.0
 
-        client = make_client([])
-
-        with pytest.raises(MarketDataError):
-
-            await client.get_candles(
-                "EURUSD",
-                "NORMAL",
-                "1m",
-                100,
-            )
-
-    asyncio.run(scenario())
-
-
-def test_invalid_candle_response_rejected():
-
-    async def scenario():
-
-        client = MockMarketDataClient(
-            response={
-                "candles": "invalid",
-            }
-        )
-
-        with pytest.raises(MarketDataError):
-
-            await client.get_candles(
-                "EURUSD",
-                "NORMAL",
-                "1m",
-                100,
-            )
-
-    asyncio.run(scenario())
-
-
-def test_too_many_candles_rejected():
-
-    async def scenario():
-
-        candles = make_candles(
-            count=101,
-        )
-
-        client = make_client(candles)
-
-        with pytest.raises(MarketDataError):
-
-            await client.get_candles(
-                "EURUSD",
-                "NORMAL",
-                "1m",
-                100,
-            )
-
-    asyncio.run(scenario())
-
-
-# ============================================================
-# REQUEST PARAMETER VALIDATION
-# ============================================================
 
 @pytest.mark.parametrize(
-    "limit",
+    "changes",
     [
-        0,
-        10,
-        5001,
-        -1,
-        100.5,
-        "100",
-        True,
-        None,
+        {"time": 0},
+        {"open": -1},
+        {"high": 1.0},
+        {"low": 1.2},
+        {"volume": -1},
+        {"close": float("nan")},
+        {"volume": float("inf")},
+        {"time": "invalid"},
     ],
 )
-def test_invalid_candle_limit_rejected(limit):
+def test_invalid_candles(changes):
+    candle = valid_candle(1700000000)
+    candle.update(changes)
 
-    async def scenario():
+    with pytest.raises(MarketDataError):
+        MarketDataClient._validate_candle(candle)
 
-        client = make_client()
 
-        with pytest.raises(MarketDataError):
+def test_candle_missing_required_field():
+    candle = valid_candle(1700000000)
+    del candle["volume"]
 
-            await client.get_candles(
+    with pytest.raises(MarketDataError):
+        MarketDataClient._validate_candle(candle)
+
+
+def test_detect_gaps_without_missing_bars():
+    candles = [
+        {"time": 1700000000},
+        {"time": 1700000060},
+        {"time": 1700000120},
+    ]
+
+    result = MarketDataClient._detect_gaps(candles, 60)
+
+    assert result == {
+        "runs": 0,
+        "missingBars": 0,
+    }
+
+
+def test_detect_gaps_with_missing_bars():
+    candles = [
+        {"time": 1700000000},
+        {"time": 1700000120},
+        {"time": 1700000180},
+        {"time": 1700000300},
+    ]
+
+    result = MarketDataClient._detect_gaps(candles, 60)
+
+    assert result == {
+        "runs": 2,
+        "missingBars": 2,
+    }
+
+
+def test_detect_gaps_rejects_duplicate_or_reversed_timestamps():
+    candles = [
+        {"time": 1700000060},
+        {"time": 1700000000},
+    ]
+
+    with pytest.raises(MarketDataError):
+        MarketDataClient._detect_gaps(candles, 60)
+
+
+def test_detect_gaps_rejects_unaligned_timestamps():
+    candles = [
+        {"time": 1700000000},
+        {"time": 1700000061},
+    ]
+
+    with pytest.raises(MarketDataError):
+        MarketDataClient._detect_gaps(candles, 60)
+
+
+def test_get_usage():
+    async def run():
+        def handler(request):
+            assert request.url.path == "/v1/usage"
+            assert request.headers["Authorization"] == (
+                f"Bearer {API_KEY}"
+            )
+
+            return httpx.Response(
+                200,
+                json={
+                    "plan": "free",
+                    "planName": "Free",
+                    "books": ["otc"],
+                    "requests": {
+                        "used": 2,
+                        "quota": 200,
+                        "remaining": 198,
+                    },
+                },
+            )
+
+        client, http_client = make_client(handler)
+
+        try:
+            result = await client.get_usage()
+
+            assert result["plan"] == "free"
+            assert result["requests"]["remaining"] == 198
+
+        finally:
+            await http_client.aclose()
+
+    asyncio.run(run())
+
+
+def test_get_venues():
+    async def run():
+        def handler(request):
+            assert request.url.path == "/v1/venues"
+
+            return httpx.Response(
+                200,
+                json={
+                    "venues": [
+                        {"id": "otc", "open": True},
+                        {"id": "po_live", "open": False},
+                    ]
+                },
+            )
+
+        client, http_client = make_client(handler)
+
+        try:
+            result = await client.get_venues()
+
+            assert len(result["venues"]) == 2
+            assert result["venues"][0]["id"] == "otc"
+
+        finally:
+            await http_client.aclose()
+
+    asyncio.run(run())
+
+
+def test_get_symbols():
+    async def run():
+        def handler(request):
+            assert request.url.path == "/v1/symbols"
+            assert request.url.params["venue"] == "otc"
+
+            return httpx.Response(
+                200,
+                json={
+                    "venue": "otc",
+                    "count": 2,
+                    "symbols": [
+                        {"symbol": "EURUSD_otc"},
+                        {"symbol": "GBPUSD_otc"},
+                    ],
+                },
+            )
+
+        client, http_client = make_client(handler)
+
+        try:
+            result = await client.get_symbols("OTC")
+
+            assert result["provider"] == "OTCHARTS"
+            assert result["market"] == "OTC"
+            assert result["venue"] == "otc"
+            assert result["count"] == 2
+            assert result["symbols"][0]["symbol"] == "EURUSD_otc"
+
+        finally:
+            await http_client.aclose()
+
+    asyncio.run(run())
+
+
+def test_get_candles_uses_correct_parameters():
+    async def run():
+        def handler(request):
+            assert request.url.path == "/v1/candles"
+            assert request.url.params["venue"] == "otc"
+            assert request.url.params["symbol"] == "EURUSD_otc"
+            assert request.url.params["tf"] == "60"
+            assert request.url.params["limit"] == "2"
+
+            return httpx.Response(
+                200,
+                json={
+                    "symbol": "EURUSD_otc",
+                    "candles": [
+                        valid_candle(1700000060),
+                        valid_candle(1700000000),
+                    ],
+                    "runs": 0,
+                    "missingBars": 0,
+                },
+            )
+
+        client, http_client = make_client(handler)
+
+        try:
+            result = await client.get_candles(
+                symbol="EURUSD_otc",
+                market="OTC",
+                timeframe="1m",
+                limit=2,
+            )
+
+            assert result["status"] == "SUCCESS"
+            assert result["provider"] == "OTCHARTS"
+            assert result["venue"] == "otc"
+            assert result["count"] == 2
+            assert result["signal_ready"] is False
+            assert result["execution"] == "MANUAL_ONLY"
+
+            assert (
+                result["candles"][0]["time"]
+                < result["candles"][1]["time"]
+            )
+
+        finally:
+            await http_client.aclose()
+
+    asyncio.run(run())
+
+
+def test_get_candles_normal_market():
+    async def run():
+        def handler(request):
+            assert request.url.params["venue"] == "po_live"
+
+            return httpx.Response(
+                200,
+                json={
+                    "candles": [
+                        valid_candle(1700000000),
+                    ],
+                    "runs": 0,
+                    "missingBars": 0,
+                },
+            )
+
+        client, http_client = make_client(handler)
+
+        try:
+            result = await client.get_candles(
                 symbol="EURUSD",
                 market="NORMAL",
-                timeframe="1m",
-                limit=limit,
+                limit=1,
             )
 
-    asyncio.run(scenario())
+            assert result["market"] == "NORMAL"
+            assert result["venue"] == "po_live"
+
+        finally:
+            await http_client.aclose()
+
+    asyncio.run(run())
 
 
-def test_invalid_market_rejected_before_request():
+def test_get_candles_with_before_parameter():
+    async def run():
+        def handler(request):
+            assert request.url.params["before"] == "1700000000"
 
-    async def scenario():
+            return httpx.Response(
+                200,
+                json={
+                    "candles": [
+                        valid_candle(1700000000),
+                    ],
+                    "runs": 0,
+                    "missingBars": 0,
+                },
+            )
 
-        client = make_client()
+        client, http_client = make_client(handler)
 
-        with pytest.raises(MarketDataError):
-
+        try:
             await client.get_candles(
-                "EURUSD",
-                "INVALID",
-                "1m",
-                100,
+                symbol="EURUSD_otc",
+                before=1700000000,
+                limit=1,
             )
 
-        assert client.requests == []
+        finally:
+            await http_client.aclose()
 
-    asyncio.run(scenario())
+    asyncio.run(run())
 
 
-def test_invalid_timeframe_rejected_before_request():
+def test_get_candles_rejects_invalid_before():
+    async def run():
+        client = MarketDataClient(api_key=API_KEY)
 
-    async def scenario():
+        for value in (0, -1, True, "1700000000", 1.5):
+            with pytest.raises(MarketDataError):
+                await client.get_candles(
+                    "EURUSD_otc",
+                    before=value,
+                )
 
-        client = make_client()
+    asyncio.run(run())
 
-        with pytest.raises(MarketDataError):
 
-            await client.get_candles(
-                "EURUSD",
-                "NORMAL",
-                "10m",
-                100,
+def test_get_candles_rejects_provider_gap_mismatch():
+    async def run():
+        def handler(request):
+            return httpx.Response(
+                200,
+                json={
+                    "candles": [
+                        valid_candle(1700000000),
+                        valid_candle(1700000060),
+                    ],
+                    "runs": 1,
+                    "missingBars": 1,
+                },
             )
 
-        assert client.requests == []
+        client, http_client = make_client(handler)
 
-    asyncio.run(scenario())
+        try:
+            with pytest.raises(
+                MarketDataError,
+                match="does not match",
+            ):
+                await client.get_candles(
+                    "EURUSD_otc",
+                    limit=2,
+                )
 
+        finally:
+            await http_client.aclose()
 
-# ============================================================
-# SYMBOL RETRIEVAL
-# ============================================================
-
-def test_get_symbols_success():
-
-    async def scenario():
-
-        client = MockMarketDataClient(
-            response={
-                "symbols": [
-                    "EURUSD",
-                    "GBPUSD",
-                    "USDJPY",
-                ]
-            }
-        )
-
-        result = await client.get_symbols(
-            "NORMAL"
-        )
-
-        assert result == [
-            "EURUSD",
-            "GBPUSD",
-            "USDJPY",
-        ]
-
-        assert client.requests[0]["endpoint"] == "symbols"
-
-    asyncio.run(scenario())
+    asyncio.run(run())
 
 
-def test_get_symbols_invalid_response():
-
-    async def scenario():
-
-        client = MockMarketDataClient(
-            response={
-                "symbols": "invalid",
-            }
-        )
-
-        with pytest.raises(MarketDataError):
-
-            await client.get_symbols(
-                "NORMAL"
+def test_get_candles_rejects_duplicate_timestamps():
+    async def run():
+        def handler(request):
+            return httpx.Response(
+                200,
+                json={
+                    "candles": [
+                        valid_candle(1700000000),
+                        valid_candle(1700000000),
+                    ],
+                    "runs": 0,
+                    "missingBars": 0,
+                },
             )
 
-    asyncio.run(scenario())
+        client, http_client = make_client(handler)
+
+        try:
+            with pytest.raises(
+                MarketDataError,
+                match="Duplicate",
+            ):
+                await client.get_candles(
+                    "EURUSD_otc",
+                    limit=2,
+                )
+
+        finally:
+            await http_client.aclose()
+
+    asyncio.run(run())
 
 
-# ============================================================
-# VENUE RETRIEVAL
-# ============================================================
+def test_http_error_is_reported():
+    async def run():
+        def handler(request):
+            return httpx.Response(
+                402,
+                json={"error": "Free API access is paused"},
+            )
 
-def test_get_venues_success():
+        client, http_client = make_client(handler)
 
-    async def scenario():
+        try:
+            with pytest.raises(
+                MarketDataError,
+                match="HTTP 402",
+            ):
+                await client.get_usage()
 
-        client = MockMarketDataClient(
-            response={
-                "venues": [
-                    "NORMAL",
-                    "OTC",
-                ]
-            }
-        )
+        finally:
+            await http_client.aclose()
 
-        result = await client.get_venues()
-
-        assert result == [
-            "NORMAL",
-            "OTC",
-        ]
-
-    asyncio.run(scenario())
+    asyncio.run(run())
 
 
-def test_get_venues_invalid_response():
+def test_invalid_json_is_reported():
+    async def run():
+        def handler(request):
+            return httpx.Response(
+                200,
+                content=b"not-json",
+                headers={"Content-Type": "application/json"},
+            )
 
-    async def scenario():
+        client, http_client = make_client(handler)
 
-        client = MockMarketDataClient(
-            response={
-                "venues": "invalid",
-            }
-        )
+        try:
+            with pytest.raises(
+                MarketDataError,
+                match="Invalid JSON",
+            ):
+                await client.get_usage()
 
-        with pytest.raises(MarketDataError):
+        finally:
+            await http_client.aclose()
 
-            await client.get_venues()
-
-    asyncio.run(scenario())
+    asyncio.run(run())
 
 
-# ============================================================
-# RESULT METADATA
-# ============================================================
+def test_unexpected_response_type_is_reported():
+    async def run():
+        def handler(request):
+            return httpx.Response(
+                200,
+                json=["unexpected", "list"],
+            )
 
-def test_retrieval_metadata_is_present():
+        client, http_client = make_client(handler)
 
-    async def scenario():
+        try:
+            with pytest.raises(
+                MarketDataError,
+                match="Unexpected",
+            ):
+                await client.get_usage()
 
-        client = make_client()
+        finally:
+            await http_client.aclose()
 
-        result = await client.get_candles(
-            "EURUSD",
-            "NORMAL",
-            "1m",
-            100,
-        )
-
-        assert isinstance(
-            result["retrieved_at"],
-            str,
-        )
-
-        assert result["provider"] == "OTCHARTS"
-
-        assert result["signal_ready"] is False
-
-    asyncio.run(scenario())
+    asyncio.run(run())
