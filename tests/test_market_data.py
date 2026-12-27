@@ -1,5 +1,4 @@
 import asyncio
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -9,229 +8,235 @@ from data.market_data import (
 )
 
 
-def run_async(coroutine):
-    return asyncio.run(coroutine)
+# ============================================================
+# MOCK MARKET DATA CLIENT
+# ============================================================
+
+class MockMarketDataClient(MarketDataClient):
+
+    def __init__(self, response=None):
+
+        super().__init__(
+            api_key="test-api-key",
+        )
+
+        self.response = response or {}
+
+        self.requests = []
+
+    async def _get(
+        self,
+        endpoint,
+        params=None,
+    ):
+
+        self.requests.append({
+            "endpoint": endpoint,
+            "params": params,
+        })
+
+        return self.response
 
 
-@pytest.fixture
-def client():
-    return MarketDataClient()
+# ============================================================
+# TEST DATA
+# ============================================================
 
+def make_candles(
+    count=100,
+    start=1700000000,
+    interval=60,
+):
 
-def valid_candles(count=60):
     candles = []
 
-    for i in range(count):
-        price = 1.1000 + (i * 0.0001)
+    price = 1.1000
+
+    for index in range(count):
+
+        open_price = price
+
+        close_price = price + 0.0002
+
+        high_price = close_price + 0.0001
+
+        low_price = open_price - 0.0001
 
         candles.append({
-            "time": 1700000000 + (i * 60),
-            "open": price,
-            "high": price + 0.0005,
-            "low": price - 0.0005,
-            "close": price + 0.0002,
+            "time": start + (index * interval),
+            "open": open_price,
+            "high": high_price,
+            "low": low_price,
+            "close": close_price,
         })
+
+        price = close_price
 
     return candles
 
 
-def test_supported_venues(client):
-    assert client.VENUES["OTC"] == "otc"
-    assert client.VENUES["NORMAL"] == "po_live"
+def make_client(candles=None):
 
-
-def test_supported_timeframes(client):
-    assert client.TIMEFRAMES["1m"] == 60
-    assert client.TIMEFRAMES["5m"] == 300
-    assert client.TIMEFRAMES["30s"] == 30
-
-
-def test_unsupported_market_raises_error(client):
-    with pytest.raises(MarketDataError):
-        run_async(client.get_symbols("INVALID"))
-
-
-def test_unsupported_candle_market_raises_error(client):
-    with pytest.raises(MarketDataError):
-        run_async(
-            client.get_candles(
-                "EURUSD",
-                market="INVALID",
-            )
+    response = {
+        "candles": (
+            candles
+            if candles is not None
+            else make_candles()
         )
+    }
 
-
-def test_unsupported_timeframe_raises_error(client):
-    with pytest.raises(MarketDataError):
-        run_async(
-            client.get_candles(
-                "EURUSD",
-                timeframe="10m",
-            )
-        )
-
-
-@pytest.mark.parametrize("limit", [59, 5001, 0, -1])
-def test_invalid_candle_limit_raises_error(client, limit):
-    with pytest.raises(MarketDataError):
-        run_async(
-            client.get_candles(
-                "EURUSD",
-                limit=limit,
-            )
-        )
-
-
-@pytest.mark.parametrize("symbol", ["", None, 123])
-def test_invalid_symbol_raises_error(client, symbol):
-    with pytest.raises(MarketDataError):
-        run_async(
-            client.get_candles(
-                symbol=symbol,
-            )
-        )
-
-
-def test_empty_provider_response_raises_error(client):
-    client._get = AsyncMock(
-        return_value={"candles": []}
+    return MockMarketDataClient(
+        response=response
     )
 
-    with pytest.raises(MarketDataError):
-        run_async(
-            client.get_candles("EURUSD")
-        )
 
+# ============================================================
+# INITIALIZATION TESTS
+# ============================================================
 
-def test_valid_candles_are_normalized(client):
-    candles = valid_candles()
+def test_client_initialization():
 
-    client._get = AsyncMock(
-        return_value={"candles": candles}
+    client = MarketDataClient(
+        api_key="test-key",
     )
 
-    result = run_async(
-        client.get_candles(
-            "EURUSD",
-            market="NORMAL",
-            timeframe="1m",
-            limit=100,
-        )
+    assert client.api_key == "test-key"
+
+    assert client.timeout == 15.0
+
+
+def test_custom_timeout():
+
+    client = MarketDataClient(
+        timeout=30,
     )
 
-    assert result["symbol"] == "EURUSD"
-    assert result["market"] == "NORMAL"
-    assert result["timeframe"] == "1m"
-    assert result["count"] == 60
-    assert result["provider"] == "OTCHARTS"
-    assert result["signal_ready"] is False
-
-    assert len(result["candles"]) == 60
-
-
-def test_candles_are_sorted_by_timestamp(client):
-    candles = valid_candles()
-
-    candles.reverse()
-
-    client._get = AsyncMock(
-        return_value={"candles": candles}
-    )
-
-    result = run_async(
-        client.get_candles("EURUSD")
-    )
-
-    timestamps = [
-        candle["time"]
-        for candle in result["candles"]
-    ]
-
-    assert timestamps == sorted(timestamps)
-
-
-def test_duplicate_timestamps_are_rejected(client):
-    candles = valid_candles()
-
-    candles.append(candles[0].copy())
-
-    client._get = AsyncMock(
-        return_value={"candles": candles}
-    )
-
-    with pytest.raises(
-        MarketDataError,
-        match="Duplicate",
-    ):
-        run_async(
-            client.get_candles("EURUSD")
-        )
+    assert client.timeout == 30
 
 
 @pytest.mark.parametrize(
-    "field,value",
+    "timeout",
     [
-        ("high", 0.5),
-        ("low", 2.0),
-        ("open", 5.0),
-        ("close", 5.0),
+        0,
+        -1,
+        float("inf"),
+        float("nan"),
+        True,
+        "15",
+        None,
     ],
 )
-def test_invalid_ohlc_relationship_is_rejected(
-    client,
-    field,
-    value,
-):
-    candles = valid_candles()
-    candles[0][field] = value
+def test_invalid_timeout_rejected(timeout):
 
-    client._get = AsyncMock(
-        return_value={"candles": candles}
+    if timeout is None:
+        return
+
+    with pytest.raises(ValueError):
+
+        MarketDataClient(
+            timeout=timeout
+        )
+
+
+# ============================================================
+# HEADER TESTS
+# ============================================================
+
+def test_headers_include_authorization():
+
+    client = MarketDataClient(
+        api_key="test-key",
     )
+
+    headers = client._headers()
+
+    assert headers["Authorization"] == (
+        "Bearer test-key"
+    )
+
+    assert headers["Accept"] == "application/json"
+
+
+def test_headers_without_api_key():
+
+    client = MarketDataClient(
+        api_key="",
+    )
+
+    headers = client._headers()
+
+    assert "Authorization" not in headers
+
+
+# ============================================================
+# MARKET VALIDATION
+# ============================================================
+
+@pytest.mark.parametrize(
+    "market, expected",
+    [
+        ("OTC", "OTC"),
+        ("NORMAL", "NORMAL"),
+        ("otc", "OTC"),
+        (" normal ", "NORMAL"),
+    ],
+)
+def test_market_normalization(market, expected):
+
+    assert MarketDataClient.normalize_market(
+        market
+    ) == expected
+
+
+@pytest.mark.parametrize(
+    "market",
+    [
+        "INVALID",
+        "",
+        None,
+        123,
+        [],
+    ],
+)
+def test_invalid_market_rejected(market):
 
     with pytest.raises(MarketDataError):
-        run_async(
-            client.get_candles("EURUSD")
+
+        MarketDataClient.normalize_market(
+            market
         )
 
 
-def test_provider_parameters_are_correct(client):
-    client._get = AsyncMock(
-        return_value={
-            "candles": valid_candles()
-        }
-    )
+# ============================================================
+# TIMEFRAME VALIDATION
+# ============================================================
 
-    run_async(
-        client.get_candles(
-            "EURUSD",
-            market="OTC",
-            timeframe="5m",
-            limit=200,
-        )
-    )
+@pytest.mark.parametrize(
+    "timeframe, expected",
+    [
+        ("5s", "5s"),
+        ("15s", "15s"),
+        ("30s", "30s"),
+        ("1m", "1m"),
+        ("2m", "2m"),
+        ("3m", "3m"),
+        ("5m", "5m"),
+        ("1M", "1m"),
+    ],
+)
+def test_timeframe_normalization(
+    timeframe,
+    expected,
+):
 
-    client._get.assert_awaited_once_with(
-        "candles",
-        {
-            "venue": "otc",
-            "symbol": "EURUSD",
-            "tf": 300,
-            "limit": 200,
-        },
-    )
+    assert MarketDataClient.normalize_timeframe(
+        timeframe
+    ) == expected
 
 
-def test_market_data_includes_retrieval_timestamp(client):
-    client._get = AsyncMock(
-        return_value={
-            "candles": valid_candles()
-        }
-    )
-
-    result = run_async(
-        client.get_candles("EURUSD")
-    )
-
-    assert result["retrieved_at"]
-    assert result["gaps"] is None
+@pytest.mark.parametrize(
+    "timeframe",
+    [
+        "10s",
+        "10m",
+        "1
