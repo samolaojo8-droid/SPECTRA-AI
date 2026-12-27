@@ -1,194 +1,286 @@
+"""
+SPECTRA-AI Expiration Engine
+
+Evaluates binary-option signal outcomes at different expiry periods.
+
+Assumptions:
+- Candle timestamps represent candle opening times.
+- A signal is generated at the close of a candle.
+- Entry occurs at the next candle's opening price.
+- Exit occurs at the close of the candle ending at the expiry time.
+- Exact expiry alignment is required. No price interpolation is used.
+
+This module is for historical research and signal evaluation.
+It does not place trades.
+"""
+
+from dataclasses import dataclass, asdict
+from typing import Optional, Iterable
 import pandas as pd
-import pytest
-
-from engine.expiration import (
-    ExpirationEngine,
-    ExpirationResult,
-    EXPIRATION_SECONDS,
-)
 
 
-@pytest.fixture
-def engine():
-    return ExpirationEngine()
+EXPIRATION_SECONDS = {
+    "30s": 30,
+    "1m": 60,
+    "2m": 120,
+    "3m": 180,
+    "5m": 300,
+}
 
 
-def make_candles(count=10, start="2026-01-01 10:00:00"):
-    timestamps = pd.date_range(
-        start=start,
-        periods=count,
-        freq="1min",
-        tz="UTC",
-    )
+@dataclass
+class ExpirationResult:
+    signal: str
+    expiration: str
+    status: str
+    entry_time: Optional[str] = None
+    expiry_time: Optional[str] = None
+    entry_price: Optional[float] = None
+    exit_price: Optional[float] = None
+    price_change: Optional[float] = None
+    price_change_percent: Optional[float] = None
+    result: Optional[str] = None
+    reason: Optional[str] = None
 
-    data = []
-
-    for i, timestamp in enumerate(timestamps):
-        data.append({
-            "timestamp": timestamp,
-            "open": 100.0 + i,
-            "high": 103.0 + i,
-            "low": 99.0 + i,
-            "close": 102.0 + i,
-        })
-
-    return pd.DataFrame(data)
+    def to_dict(self):
+        return asdict(self)
 
 
-SIGNAL_TIME = "2026-01-01 10:00:00+00:00"
+class ExpirationEngine:
+    def __init__(self):
+        self.expirations = EXPIRATION_SECONDS.copy()
 
+    @staticmethod
+    def _prepare_candles(candles: pd.DataFrame) -> pd.DataFrame:
+        required = {"timestamp", "open", "high", "low", "close"}
 
-# EXPIRATION CONFIGURATION
+        if not isinstance(candles, pd.DataFrame):
+            raise TypeError("candles must be a pandas DataFrame")
 
-def test_supported_expirations(engine):
-    assert engine.expirations == {
-        "30s": 30,
-        "1m": 60,
-        "2m": 120,
-        "3m": 180,
-        "5m": 300,
-    }
+        missing = required - set(candles.columns)
 
+        if missing:
+            raise ValueError(
+                f"Missing candle columns: {', '.join(sorted(missing))}"
+            )
 
-def test_expiration_constants():
-    assert EXPIRATION_SECONDS["30s"] == 30
-    assert EXPIRATION_SECONDS["1m"] == 60
-    assert EXPIRATION_SECONDS["5m"] == 300
+        data = candles.copy()
 
-
-# INPUT VALIDATION
-
-def test_rejects_non_dataframe(engine):
-    with pytest.raises(TypeError):
-        engine.evaluate(
-            [],
-            "BUY",
-            SIGNAL_TIME,
-            "1m",
+        data["timestamp"] = pd.to_datetime(
+            data["timestamp"],
+            utc=True,
+            errors="coerce"
         )
 
+        for column in ("open", "high", "low", "close"):
+            data[column] = pd.to_numeric(
+                data[column],
+                errors="coerce"
+            )
 
-def test_rejects_missing_columns(engine):
-    candles = pd.DataFrame({
-        "timestamp": [SIGNAL_TIME],
-        "open": [100],
-        "close": [101],
-    })
-
-    with pytest.raises(ValueError, match="Missing candle columns"):
-        engine.evaluate(
-            candles,
-            "BUY",
-            SIGNAL_TIME,
-            "1m",
+        data = data.dropna(
+            subset=["timestamp", "open", "high", "low", "close"]
         )
 
-
-def test_rejects_invalid_signal(engine):
-    candles = make_candles()
-
-    with pytest.raises(ValueError, match="Signal must be"):
-        engine.evaluate(
-            candles,
-            "HOLD",
-            SIGNAL_TIME,
-            "1m",
+        data = data.sort_values("timestamp")
+        data = data.drop_duplicates(
+            subset=["timestamp"],
+            keep="last"
         )
 
+        if data.empty:
+            raise ValueError("No valid candles supplied")
 
-def test_rejects_unsupported_expiration(engine):
-    candles = make_candles()
+        if (data[["open", "high", "low", "close"]] <= 0).any().any():
+            raise ValueError("Candle prices must be greater than zero")
 
-    with pytest.raises(ValueError, match="Unsupported expiration"):
-        engine.evaluate(
-            candles,
-            "BUY",
-            SIGNAL_TIME,
-            "10m",
+        invalid = (
+            (data["high"] < data["low"])
+            | (data["high"] < data["open"])
+            | (data["high"] < data["close"])
+            | (data["low"] > data["open"])
+            | (data["low"] > data["close"])
         )
 
+        if invalid.any():
+            raise ValueError("Invalid OHLC candle detected")
 
-def test_rejects_nonpositive_candle_seconds(engine):
-    candles = make_candles()
+        return data.reset_index(drop=True)
 
-    with pytest.raises(ValueError, match="candle_seconds"):
-        engine.evaluate(
-            candles,
-            "BUY",
-            SIGNAL_TIME,
-            "1m",
-            candle_seconds=0,
+    @staticmethod
+    def _parse_signal_time(signal_time) -> pd.Timestamp:
+        timestamp = pd.to_datetime(
+            signal_time,
+            utc=True,
+            errors="coerce"
         )
 
+        if pd.isna(timestamp):
+            raise ValueError("Invalid signal timestamp")
 
-def test_rejects_invalid_signal_timestamp(engine):
-    candles = make_candles()
+        return timestamp
 
-    with pytest.raises(ValueError, match="Invalid signal timestamp"):
-        engine.evaluate(
-            candles,
-            "BUY",
-            "not-a-date",
-            "1m",
+    def evaluate(
+        self,
+        candles: pd.DataFrame,
+        signal: str,
+        signal_time,
+        expiration: str,
+        candle_seconds: int = 60,
+    ) -> ExpirationResult:
+
+        signal = signal.upper().strip()
+
+        if signal not in {"BUY", "SELL"}:
+            raise ValueError("Signal must be BUY or SELL")
+
+        if expiration not in self.expirations:
+            raise ValueError(
+                f"Unsupported expiration: {expiration}"
+            )
+
+        if candle_seconds <= 0:
+            raise ValueError("candle_seconds must be positive")
+
+        data = self._prepare_candles(candles)
+        signal_timestamp = self._parse_signal_time(signal_time)
+
+        duration = self.expirations[expiration]
+
+        entry_time = signal_timestamp
+        expiry_time = entry_time + pd.Timedelta(seconds=duration)
+
+        # The signal must be generated at a candle boundary.
+        # The entry is the opening price of the next candle.
+        entry_rows = data[data["timestamp"] == entry_time]
+
+        if entry_rows.empty:
+            return ExpirationResult(
+                signal=signal,
+                expiration=expiration,
+                status="UNAVAILABLE",
+                reason="No candle begins at the signal timestamp."
+            )
+
+        entry_candle = entry_rows.iloc[0]
+        entry_price = float(entry_candle["open"])
+
+        # The exit candle must end exactly at the expiry timestamp.
+        exit_candle_time = expiry_time - pd.Timedelta(
+            seconds=candle_seconds
         )
 
+        exit_rows = data[
+            data["timestamp"] == exit_candle_time
+        ]
 
-# CANDLE VALIDATION
+        if exit_rows.empty:
+            return ExpirationResult(
+                signal=signal,
+                expiration=expiration,
+                status="UNAVAILABLE",
+                entry_time=entry_time.isoformat(),
+                expiry_time=expiry_time.isoformat(),
+                entry_price=entry_price,
+                reason=(
+                    "Exact expiry candle is unavailable. "
+                    "More granular or complete market data is required."
+                )
+            )
 
-def test_rejects_nonpositive_prices(engine):
-    candles = make_candles()
-    candles.loc[0, "open"] = 0
+        exit_candle = exit_rows.iloc[0]
+        exit_price = float(exit_candle["close"])
 
-    with pytest.raises(ValueError, match="greater than zero"):
-        engine.evaluate(
-            candles,
-            "BUY",
-            SIGNAL_TIME,
-            "1m",
+        change = exit_price - entry_price
+
+        change_percent = (
+            (change / entry_price) * 100
+            if entry_price else None
         )
 
+        if exit_price == entry_price:
+            outcome = "PUSH"
 
-def test_rejects_invalid_ohlc(engine):
-    candles = make_candles()
-    candles.loc[0, "high"] = 90
+        elif signal == "BUY":
+            outcome = "WIN" if exit_price > entry_price else "LOSS"
 
-    with pytest.raises(ValueError, match="Invalid OHLC"):
-        engine.evaluate(
-            candles,
-            "BUY",
-            SIGNAL_TIME,
-            "1m",
+        else:
+            outcome = "WIN" if exit_price < entry_price else "LOSS"
+
+        return ExpirationResult(
+            signal=signal,
+            expiration=expiration,
+            status="EVALUATED",
+            entry_time=entry_time.isoformat(),
+            expiry_time=expiry_time.isoformat(),
+            entry_price=entry_price,
+            exit_price=exit_price,
+            price_change=change,
+            price_change_percent=change_percent,
+            result=outcome,
+            reason="Exact entry and expiry prices found."
         )
 
+    def evaluate_all(
+        self,
+        candles: pd.DataFrame,
+        signal: str,
+        signal_time,
+        candle_seconds: int = 60,
+    ) -> list[dict]:
 
-def test_sorts_candles_by_timestamp(engine):
-    candles = make_candles()
-    shuffled = candles.iloc[::-1].reset_index(drop=True)
+        results = []
 
-    prepared = engine._prepare_candles(shuffled)
+        for expiration in self.expirations:
+            result = self.evaluate(
+                candles=candles,
+                signal=signal,
+                signal_time=signal_time,
+                expiration=expiration,
+                candle_seconds=candle_seconds,
+            )
 
-    assert prepared["timestamp"].is_monotonic_increasing
+            results.append(result.to_dict())
 
+        return results
 
-def test_removes_duplicate_timestamps(engine):
-    candles = make_candles()
+    @staticmethod
+    def summarize(results: Iterable[dict]) -> dict:
+        results = list(results)
 
-    duplicate = candles.iloc[[0]].copy()
-    duplicate["open"] = 110
-    duplicate["high"] = 112
-    duplicate["low"] = 109
-    duplicate["close"] = 111
+        wins = sum(
+            item.get("result") == "WIN"
+            for item in results
+        )
 
-    candles = pd.concat(
-        [candles, duplicate],
-        ignore_index=True,
-    )
+        losses = sum(
+            item.get("result") == "LOSS"
+            for item in results
+        )
 
-    prepared = engine._prepare_candles(candles)
+        pushes = sum(
+            item.get("result") == "PUSH"
+            for item in results
+        )
 
-    assert not prepared["timestamp"].duplicated().any()
-    assert prepared.iloc[0]["open"] == 110
+        evaluated = wins + losses + pushes
 
+        win_rate = (
+            wins / (wins + losses) * 100
+            if wins + losses > 0
+            else None
+        )
 
-def test_drops_invalid_rows(engine):
-    candles = make_candles
+        return {
+            "total": len(results),
+            "evaluated": evaluated,
+            "wins": wins,
+            "losses": losses,
+            "pushes": pushes,
+            "unavailable": len(results) - evaluated,
+            "win_rate_percent": (
+                round(win_rate, 2)
+                if win_rate is not None
+                else None
+            ),
+        }
