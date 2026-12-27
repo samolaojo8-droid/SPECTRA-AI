@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import os
 import tempfile
@@ -10,22 +11,30 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from research.performance_analyzer import PerformanceAnalyzer
+from research.validation import ResearchValidator
 
 
 class ResearchReporter:
     """
-    Generates and saves SPECTRA-AI research reports.
+    Generates SPECTRA-AI research reports.
 
     Outputs:
-    - JSON: complete performance report and source records.
-    - CSV: individual backtest records.
-
-    Research only. This module never places trades.
+    - JSON performance report
+    - CSV backtest records
+    - Statistical validation
     """
 
-    def __init__(self, output_dir: str = "research/reports"):
+    def __init__(
+        self,
+        output_dir: str = "research/reports",
+        minimum_trades: int = 100,
+    ):
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
+
+        self.validator = ResearchValidator(
+            minimum_trades=minimum_trades
+        )
 
     @staticmethod
     def _safe_filename(value: str) -> str:
@@ -68,8 +77,10 @@ class ResearchReporter:
         analyzer = PerformanceAnalyzer(records)
         performance = analyzer.generate_report()
 
+        validation = self.validator.validate(performance)
+
         timestamp = datetime.now(timezone.utc).strftime(
-            "%Y%m%d_%H%M%S"
+            "%Y%m%d_%H%M%S_%f"
         )
 
         filename = self._safe_filename(experiment_name)
@@ -84,6 +95,7 @@ class ResearchReporter:
             "experiment": experiment_name,
             "metadata": metadata or {},
             "performance": performance,
+            "validation": validation,
             "records": records,
         }
 
@@ -106,9 +118,8 @@ class ResearchReporter:
                 for key in record.keys()
             })
 
-            import io
-
             buffer = io.StringIO()
+
             writer = csv.DictWriter(
                 buffer,
                 fieldnames=fieldnames,
@@ -118,8 +129,10 @@ class ResearchReporter:
             writer.writeheader()
             writer.writerows(records)
 
-            self._atomic_write(csv_path, buffer.getvalue())
-
+            self._atomic_write(
+                csv_path,
+                buffer.getvalue(),
+            )
         else:
             self._atomic_write(csv_path, "")
 
@@ -130,4 +143,5 @@ class ResearchReporter:
             "csv_file": str(csv_path),
             "total_records": len(records),
             "performance": performance,
+            "validation": validation,
         }
