@@ -3,7 +3,7 @@ import math
 import os
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Optional
 
 import httpx
 
@@ -45,10 +45,10 @@ class MarketDataClient:
         timeout: float = 15.0,
         http_client: Optional[httpx.AsyncClient] = None,
     ):
-        self.api_key = (
-            api_key or os.getenv("OTCHARTS_API_KEY", "")
-        ).strip()
+        if api_key is None:
+            api_key = os.getenv("OTCHARTS_API_KEY", "")
 
+        self.api_key = api_key.strip()
         self.timeout = timeout
         self.http_client = http_client
 
@@ -193,7 +193,6 @@ class MarketDataClient:
     async def get_symbols(self, market="OTC"):
 
         market = self._validate_market(market)
-
         venue = self.VENUES[market]
 
         response = await self._get(
