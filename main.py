@@ -19,20 +19,43 @@ from engine.analysis_pipeline import AnalysisPipeline
 from data.market_data import MarketDataError
 
 
+# ============================================================
+# LOGGING
+# ============================================================
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
+    level=getattr(
+        logging,
+        config.LOG_LEVEL.upper(),
+        logging.INFO,
+    ),
 )
 
 logger = logging.getLogger("SPECTRA-AI")
 
 
-# Analysis defaults can be changed through environment variables.
-DEFAULT_SYMBOL = os.getenv("DEFAULT_SYMBOL", "EURUSD")
-DEFAULT_MARKET = os.getenv("DEFAULT_MARKET", "NORMAL")
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+DEFAULT_SYMBOL = os.getenv(
+    "DEFAULT_SYMBOL",
+    "EURUSD",
+)
+
+DEFAULT_MARKET = os.getenv(
+    "DEFAULT_MARKET",
+    "NORMAL",
+).upper()
+
 DEFAULT_TIMEFRAME = config.DEFAULT_TIMEFRAME
 DEFAULT_EXPIRATION = config.DEFAULT_EXPIRATION
 
+
+# ============================================================
+# WELCOME MESSAGE
+# ============================================================
 
 WELCOME_MESSAGE = """
 🟣 SPECTRA AI
@@ -46,6 +69,10 @@ Your personal market analysis assistant.
 Select an option below to continue.
 """
 
+
+# ============================================================
+# MAIN MENU
+# ============================================================
 
 def main_menu():
 
@@ -77,6 +104,10 @@ def main_menu():
     return InlineKeyboardMarkup(keyboard)
 
 
+# ============================================================
+# START COMMAND
+# ============================================================
+
 async def start(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -88,29 +119,39 @@ async def start(
     )
 
 
+# ============================================================
+# HELP COMMAND
+# ============================================================
+
 async def help_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
 
-    await update.message.reply_text(
-        """
+    message = """
 SPECTRA AI — HELP
 
 /start - Open the main menu
 /help - Display help information
 
 START ANALYSIS:
+
 Requests market data and evaluates
 the configured trading strategy.
 
 Signals are research outputs only.
+
 No automated trades are executed.
 """
-    )
+
+    await update.message.reply_text(message)
 
 
-async def run_analysis(query):
+# ============================================================
+# ANALYSIS ENGINE
+# ============================================================
+
+async def run_analysis(query=None):
 
     pipeline = AnalysisPipeline()
 
@@ -122,9 +163,13 @@ async def run_analysis(query):
     )
 
 
+# ============================================================
+# ANALYSIS FORMATTER
+# ============================================================
+
 def format_analysis(result):
 
-    if result["status"] == "REJECTED":
+    if result.get("status") == "REJECTED":
 
         return f"""
 🚫 SPECTRA ANALYSIS REJECTED
@@ -147,37 +192,42 @@ market data failed validation.
     reasons = strategy.get("reasons", [])
 
     reasons_text = (
-        "\n".join(f"• {reason}" for reason in reasons)
+        "\n".join(
+            f"• {reason}"
+            for reason in reasons
+        )
         if reasons
         else "No qualifying reasons available."
     )
 
-    signal = result["signal"]
+    signal = result.get("signal", "WAIT")
 
     if signal == "BUY":
         signal_display = "🟢 BUY"
+
     elif signal == "SELL":
         signal_display = "🔴 SELL"
+
     else:
         signal_display = "🟡 WAIT"
 
     return f"""
 🟣 SPECTRA AI ANALYSIS
 
-Asset: {result["symbol"]}
-Market: {result["market"]}
+Asset: {result.get("symbol")}
+Market: {result.get("market")}
 
-Timeframe: {result["timeframe"]}
+Timeframe: {result.get("timeframe")}
 Expiration reference: {DEFAULT_EXPIRATION}
 
 ━━━━━━━━━━━━━━━━━━
 
 SIGNAL: {signal_display}
 
-Confidence score: {result["score"]}/100
+Confidence score: {result.get("score", 0)}/100
 
 Qualification: {
-    "QUALIFIED" if result["qualified"]
+    "QUALIFIED" if result.get("qualified")
     else "NOT QUALIFIED"
 }
 
@@ -200,7 +250,7 @@ STRATEGY REASONS
 
 ━━━━━━━━━━━━━━━━━━
 
-Candles analyzed: {result["candles_analyzed"]}
+Candles analyzed: {result.get("candles_analyzed", 0)}
 
 Execution: MANUAL ONLY
 
@@ -208,6 +258,10 @@ Execution: MANUAL ONLY
 of future price movement.
 """
 
+
+# ============================================================
+# CALLBACK HANDLER
+# ============================================================
 
 async def button_handler(
     update: Update,
@@ -218,64 +272,48 @@ async def button_handler(
 
     await query.answer()
 
+    # --------------------------------------------------------
+    # ANALYZE
+    # --------------------------------------------------------
+
     if query.data == "analyze":
 
-        status_message = await query.message.reply_text(
-            f"""
-🔍 SPECTRA ANALYSIS STARTED
+        message = """
+🔍 MARKET ANALYSIS
 
-Asset: {DEFAULT_SYMBOL}
-Market: {DEFAULT_MARKET}
-Timeframe: {DEFAULT_TIMEFRAME}
+SPECTRA AI is preparing to evaluate
+the selected market.
 
-Retrieving market data...
-Please wait.
-"""
+Asset: {symbol}
+Market: {market}
+
+Reliable market data is required
+before any signal can be generated.
+
+No unvalidated signal will be issued.
+
+Execution: MANUAL ONLY
+""".format(
+            symbol=DEFAULT_SYMBOL,
+            market=DEFAULT_MARKET,
         )
 
-        try:
+        await query.message.reply_text(
+            message,
+            reply_markup=main_menu(),
+        )
 
-            result = await run_analysis(query)
-
-            message = format_analysis(result)
-
-            await status_message.edit_text(message)
-
-        except MarketDataError as exc:
-
-            logger.warning(
-                "Market analysis unavailable: %s",
-                exc,
-            )
-
-            await status_message.edit_text(
-                f"""
-⚠️ ANALYSIS UNAVAILABLE
-
-{str(exc)}
-
-Please check the market-data
-provider configuration.
-"""
-            )
-
-        except Exception:
-
-            logger.exception(
-                "Unexpected Telegram analysis failure."
-            )
-
-            await status_message.edit_text(
-                "⚠️ SPECTRA encountered an unexpected error."
-            )
+    # --------------------------------------------------------
+    # MARKET OVERVIEW
+    # --------------------------------------------------------
 
     elif query.data == "market":
 
-        await query.message.reply_text(
-            f"""
+        message = f"""
 📊 MARKET OVERVIEW
 
 Configured asset: {DEFAULT_SYMBOL}
+
 Market: {DEFAULT_MARKET}
 
 Normal markets: {
@@ -292,28 +330,40 @@ Data provider: OTCHARTS
 
 Market availability must be verified
 before analysis.
-""",
+"""
+
+        await query.message.reply_text(
+            message,
             reply_markup=main_menu(),
         )
+
+    # --------------------------------------------------------
+    # SIGNAL HISTORY
+    # --------------------------------------------------------
 
     elif query.data == "history":
 
-        await query.message.reply_text(
-            """
+        message = """
 📈 SIGNAL HISTORY
 
-Signal history storage is
-not yet connected.
+No validated signals are available.
 
-No historical signals displayed.
-""",
+Signal history storage has not yet
+been connected.
+"""
+
+        await query.message.reply_text(
+            message,
             reply_markup=main_menu(),
         )
 
+    # --------------------------------------------------------
+    # SETTINGS
+    # --------------------------------------------------------
+
     elif query.data == "settings":
 
-        await query.message.reply_text(
-            f"""
+        message = f"""
 ⚙️ SPECTRA SETTINGS
 
 Asset: {DEFAULT_SYMBOL}
@@ -324,12 +374,21 @@ Timeframe: {DEFAULT_TIMEFRAME}
 
 Expiration: {DEFAULT_EXPIRATION}
 
+Default reference: 1 minute
+
 Execution: Manual only
 
 Analysis: Research mode
-""",
+"""
+
+        await query.message.reply_text(
+            message,
             reply_markup=main_menu(),
         )
+
+    # --------------------------------------------------------
+    # UNKNOWN CALLBACK
+    # --------------------------------------------------------
 
     else:
 
@@ -338,6 +397,10 @@ Analysis: Research mode
             reply_markup=main_menu(),
         )
 
+
+# ============================================================
+# BOT INITIALIZATION
+# ============================================================
 
 async def post_init(application: Application):
 
@@ -349,9 +412,14 @@ async def post_init(application: Application):
     )
 
 
+# ============================================================
+# APPLICATION
+# ============================================================
+
 def run():
 
     if not config.TELEGRAM_BOT_TOKEN:
+
         raise RuntimeError(
             "TELEGRAM_BOT_TOKEN is missing."
         )
@@ -382,5 +450,9 @@ def run():
     )
 
 
+# ============================================================
+# ENTRY POINT
+# ============================================================
+
 if __name__ == "__main__":
-    run(
+    run()
