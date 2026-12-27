@@ -1,0 +1,165 @@
+import logging
+
+import pandas as pd
+
+from data.market_data import MarketDataClient, MarketDataError
+from engine.indicators import IndicatorEngine
+from engine.strategy import StrategyEngine
+
+
+logger = logging.getLogger("SPECTRA.PIPELINE")
+
+
+class AnalysisPipeline:
+
+    def __init__(
+        self,
+        market_data_client=None,
+        indicator_engine=None,
+        strategy_engine=None,
+    ):
+        self.market_data = (
+            market_data_client or MarketDataClient()
+        )
+
+        self.indicators = (
+            indicator_engine or IndicatorEngine()
+        )
+
+        self.strategy = (
+            strategy_engine or StrategyEngine()
+        )
+
+    async def analyze(
+        self,
+        symbol,
+        market="OTC",
+        timeframe="1m",
+        limit=300,
+    ):
+
+        try:
+
+            # STEP 1: Retrieve market candles
+            market_data = await self.market_data.get_candles(
+                symbol=symbol,
+                market=market,
+                timeframe=timeframe,
+                limit=limit,
+            )
+
+            candles = market_data["candles"]
+
+            # STEP 2: Validate candle quantity
+            if len(candles) < 60:
+                raise MarketDataError(
+                    "Insufficient candles for analysis."
+                )
+
+            # STEP 3: Reject incomplete market history
+            if market_data.get("gaps"):
+                return self._rejected_result(
+                    market_data,
+                    "Missing candles detected in market data.",
+                )
+
+            # STEP 4: Convert candles to DataFrame
+            dataframe = pd.DataFrame(candles)
+
+            # STEP 5: Calculate technical indicators
+            indicator_result = self.indicators.analyze(
+                dataframe
+            )
+
+            # STEP 6: Evaluate trading strategy
+            strategy_result = self.strategy.analyze(
+                dataframe,
+                indicator_result,
+            )
+
+            # STEP 7: Determine signal readiness
+            qualified = (
+                strategy_result.get("qualified", False)
+                and strategy_result.get("score", 0)
+                >= self.strategy.MIN_SCORE
+            )
+
+            signal = strategy_result.get(
+                "signal",
+                "WAIT",
+            )
+
+            if not qualified:
+                signal = "WAIT"
+
+            # STEP 8: Return complete analysis
+            return {
+                "status": "SUCCESS",
+                "symbol": market_data["symbol"],
+                "market": market_data["market"],
+                "timeframe": market_data["timeframe"],
+                "provider": market_data["provider"],
+                "retrieved_at": market_data["retrieved_at"],
+
+                "signal": signal,
+                "score": strategy_result.get("score", 0),
+                "qualified": qualified,
+
+                "indicators": indicator_result,
+
+                "strategy": strategy_result,
+
+                "candles_analyzed": len(candles),
+
+                "signal_ready": qualified,
+
+                "execution": "MANUAL_ONLY",
+            }
+
+        except MarketDataError:
+            raise
+
+        except (ValueError, KeyError, TypeError) as exc:
+
+            logger.exception(
+                "Analysis validation failed for %s",
+                symbol,
+            )
+
+            raise MarketDataError(
+                f"Analysis validation failed: {exc}"
+            ) from exc
+
+        except Exception as exc:
+
+            logger.exception(
+                "Unexpected analysis error for %s",
+                symbol,
+            )
+
+            raise MarketDataError(
+                "Unexpected analysis pipeline failure."
+            ) from exc
+
+    @staticmethod
+    def _rejected_result(market_data, reason):
+
+        return {
+            "status": "REJECTED",
+            "symbol": market_data.get("symbol"),
+            "market": market_data.get("market"),
+            "timeframe": market_data.get("timeframe"),
+
+            "signal": "NO TRADE",
+            "score": 0,
+            "qualified": False,
+
+            "reason": reason,
+
+            "candles_analyzed": market_data.get(
+                "count", 0
+            ),
+
+            "signal_ready": False,
+            "execution": "MANUAL_ONLY",
+        }
