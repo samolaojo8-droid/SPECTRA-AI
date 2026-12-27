@@ -287,7 +287,7 @@ the selected market.
 Asset: {symbol}
 Market: {market}
 
-Reliable market data is required
+reliable market data is required
 before any signal can be generated.
 
 No unvalidated signal will be issued.
