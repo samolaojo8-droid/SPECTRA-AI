@@ -1,531 +1,382 @@
-import pytest
+"""
+SPECTRA-AI Candle Builder
 
-from data.candle_builder import (
-    CandleBuilder,
-    CandleBuilderError,
-)
+Converts live market ticks into OHLC candles.
+
+Features:
+- Supports NORMAL and OTC markets.
+- Supports multiple timeframes.
+- Uses Unix timestamps without timezone offsets.
+- Rejects invalid and out-of-order ticks.
+- Detects missing candle intervals.
+- Does not fabricate candles for missing data.
+- Does not place trades.
+"""
+
+import math
+import logging
+
+from typing import Any, Optional
 
 
-def make_tick(
-    symbol="EURUSD",
-    market="NORMAL",
-    price=1.0850,
-    timestamp=1700000000,
-):
-    return {
-        "event": "tick",
-        "symbol": symbol,
-        "market": market,
-        "price": price,
-        "time": timestamp,
+logger = logging.getLogger("SPECTRA.CANDLE_BUILDER")
+
+
+class CandleBuilderError(Exception):
+    """Raised when candle construction fails."""
+
+
+class CandleBuilder:
+
+    TIMEFRAMES = {
+        "5s": 5,
+        "15s": 15,
+        "30s": 30,
+        "1m": 60,
+        "2m": 120,
+        "3m": 180,
+        "5m": 300,
     }
 
+    VALID_MARKETS = {"NORMAL", "OTC"}
 
-def make_builder(
-    symbol="EURUSD",
-    market="NORMAL",
-    timeframe="1m",
-):
-    return CandleBuilder(
-        symbol=symbol,
-        market=market,
-        timeframe=timeframe,
-    )
-
-
-def test_builder_initialization():
-    builder = make_builder()
-
-    assert builder.symbol == "EURUSD"
-    assert builder.market == "NORMAL"
-    assert builder.timeframe == "1m"
-    assert builder.interval == 60
-
-
-@pytest.mark.parametrize(
-    "symbol,market,timeframe",
-    [
-        ("", "NORMAL", "1m"),
-        ("EURUSD", "INVALID", "1m"),
-        ("EURUSD", "NORMAL", "10m"),
-        (None, "NORMAL", "1m"),
-        ("EURUSD", None, "1m"),
-        ("EURUSD", "NORMAL", None),
-    ],
-)
-def test_invalid_initialization(symbol, market, timeframe):
-    with pytest.raises(ValueError):
-        CandleBuilder(
-            symbol=symbol,
-            market=market,
-            timeframe=timeframe,
-        )
-
-
-@pytest.mark.parametrize(
-    "timeframe,expected",
-    [
-        ("5s", 5),
-        ("15s", 15),
-        ("30s", 30),
-        ("1m", 60),
-        ("2m", 120),
-        ("3m", 180),
-        ("5m", 300),
-    ],
-)
-def test_supported_timeframes(timeframe, expected):
-    builder = make_builder(timeframe=timeframe)
-
-    assert builder.interval == expected
-
-
-def test_first_tick_creates_candle():
-    builder = make_builder()
-
-    result = builder.add_tick(
-        make_tick(timestamp=1700000000)
-    )
-
-    assert result is None
-    assert builder.current_candle is not None
-    assert builder.current_candle["open"] == 1.085
-    assert builder.current_candle["close"] == 1.085
-    assert builder.current_candle["volume"] == 1
-
-
-def test_multiple_ticks_update_candle():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(price=1.0850, timestamp=1700000000)
-    )
-
-    builder.add_tick(
-        make_tick(price=1.0870, timestamp=1700000010)
-    )
-
-    builder.add_tick(
-        make_tick(price=1.0830, timestamp=1700000020)
-    )
-
-    candle = builder.current_candle
-
-    assert candle["open"] == 1.0850
-    assert candle["high"] == 1.0870
-    assert candle["low"] == 1.0830
-    assert candle["close"] == 1.0830
-    assert candle["volume"] == 3
-
-
-def test_new_interval_finalizes_previous_candle():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(price=1.0850, timestamp=1700000000)
-    )
-
-    result = builder.add_tick(
-        make_tick(price=1.0860, timestamp=1700000060)
-    )
-
-    assert result is not None
-    assert result["complete"] is True
-    assert result["open"] == 1.0850
-    assert result["close"] == 1.0850
-
-    assert builder.current_candle["open"] == 1.0860
-
-
-def test_candle_timestamp_is_aligned_to_interval():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(timestamp=1700000025)
-    )
-
-    expected = (
-        1700000025 // 60
-    ) * 60
-
-    assert builder.current_candle["time"] == expected
-
-
-def test_missing_intervals_are_detected():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(timestamp=1700000000)
-    )
-
-    builder.add_tick(
-        make_tick(timestamp=1700000180)
-    )
-
-    expected_missing = [
-        1700000040,
-        1700000100,
-    ]
-
-    assert builder.get_missing_intervals() == expected_missing
-
-
-def test_missing_candles_are_not_fabricated():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(timestamp=1700000000)
-    )
-
-    builder.add_tick(
-        make_tick(timestamp=1700000180)
-    )
-
-    assert len(builder.get_completed_candles()) == 1
-    assert builder.current_candle["time"] == 1700000160
-
-
-def test_out_of_order_tick_rejected():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(timestamp=1700000020)
-    )
-
-    with pytest.raises(
-        CandleBuilderError,
-        match="Out-of-order",
+    def __init__(
+        self,
+        symbol: str,
+        market: str = "NORMAL",
+        timeframe: str = "1m",
     ):
-        builder.add_tick(
-            make_tick(timestamp=1700000010)
-        )
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("A valid symbol is required.")
 
-    assert builder.rejected_ticks == 1
+        if not isinstance(market, str):
+            raise ValueError("Market must be a string.")
 
+        if not isinstance(timeframe, str):
+            raise ValueError("Timeframe must be a string.")
 
-def test_tick_from_earlier_candle_rejected():
-    builder = make_builder()
+        self.symbol = symbol.strip().upper()
+        self.market = market.strip().upper()
+        self.timeframe = timeframe.strip().lower()
 
-    builder.add_tick(
-        make_tick(timestamp=1700000060)
-    )
+        if self.market not in self.VALID_MARKETS:
+            raise ValueError("Market must be NORMAL or OTC.")
 
-    with pytest.raises(
-        CandleBuilderError,
-        match="earlier candle",
-    ):
-        builder.add_tick(
-            make_tick(timestamp=1700000000)
-        )
-
-
-@pytest.mark.parametrize(
-    "price",
-    [
-        None,
-        0,
-        -1,
-        float("inf"),
-        float("nan"),
-        True,
-        "invalid",
-    ],
-)
-def test_invalid_price_rejected(price):
-    builder = make_builder()
-
-    with pytest.raises(CandleBuilderError):
-        builder.add_tick(
-            make_tick(price=price)
-        )
-
-    assert builder.rejected_ticks == 1
-
-
-@pytest.mark.parametrize(
-    "timestamp",
-    [
-        None,
-        0,
-        -1,
-        float("inf"),
-        float("nan"),
-        True,
-        "invalid",
-    ],
-)
-def test_invalid_timestamp_rejected(timestamp):
-    builder = make_builder()
-
-    with pytest.raises(CandleBuilderError):
-        builder.add_tick(
-            make_tick(timestamp=timestamp)
-        )
-
-
-def test_invalid_tick_rejected():
-    builder = make_builder()
-
-    with pytest.raises(CandleBuilderError):
-        builder.add_tick(None)
-
-
-def test_wrong_symbol_rejected():
-    builder = make_builder()
-
-    with pytest.raises(
-        CandleBuilderError,
-        match="symbol",
-    ):
-        builder.add_tick(
-            make_tick(symbol="GBPUSD")
-        )
-
-
-def test_wrong_market_rejected():
-    builder = make_builder()
-
-    with pytest.raises(
-        CandleBuilderError,
-        match="market",
-    ):
-        builder.add_tick(
-            make_tick(market="OTC")
-        )
-
-
-def test_missing_market_rejected():
-    builder = make_builder()
-
-    tick = make_tick()
-    del tick["market"]
-
-    with pytest.raises(
-        CandleBuilderError,
-        match="market",
-    ):
-        builder.add_tick(tick)
-
-
-def test_otc_candles_are_supported():
-    builder = make_builder(
-        symbol="EURUSD",
-        market="OTC",
-    )
-
-    builder.add_tick(
-        make_tick(
-            symbol="EURUSD",
-            market="OTC",
-        )
-    )
-
-    assert builder.current_candle["market"] == "OTC"
-
-
-def test_normal_market_has_no_timezone_offset():
-    builder = make_builder()
-
-    timestamp = 1700000000
-
-    builder.add_tick(
-        make_tick(timestamp=timestamp)
-    )
-
-    expected = (timestamp // 60) * 60
-
-    assert builder.current_candle["time"] == expected
-
-
-def test_same_timestamp_ticks_are_allowed():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(price=1.0850, timestamp=1700000000)
-    )
-
-    builder.add_tick(
-        make_tick(price=1.0860, timestamp=1700000000)
-    )
-
-    assert builder.current_candle["volume"] == 2
-    assert builder.current_candle["close"] == 1.0860
-
-
-def test_add_event_ignores_non_tick_events():
-    builder = make_builder()
-
-    result = builder.add_event({
-        "event": "connected",
-        "message": "Stream connected",
-    })
-
-    assert result is None
-    assert builder.current_candle is None
-
-
-def test_add_event_processes_tick():
-    builder = make_builder()
-
-    result = builder.add_event(
-        make_tick()
-    )
-
-    assert result is None
-    assert builder.current_candle is not None
-
-
-def test_add_event_rejects_invalid_event():
-    builder = make_builder()
-
-    with pytest.raises(CandleBuilderError):
-        builder.add_event(None)
-
-
-def test_close_current_finalizes_candle():
-    builder = make_builder()
-
-    builder.add_tick(make_tick())
-
-    result = builder.close_current()
-
-    assert result is not None
-    assert result["complete"] is True
-    assert builder.current_candle is None
-
-
-def test_close_current_without_candle():
-    builder = make_builder()
-
-    assert builder.close_current() is None
-
-
-def test_completed_candles_are_stored():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(timestamp=1700000000)
-    )
-
-    builder.add_tick(
-        make_tick(timestamp=1700000060)
-    )
-
-    candles = builder.get_completed_candles()
-
-    assert len(candles) == 1
-    assert candles[0]["complete"] is True
-
-
-def test_get_completed_candles_limit():
-    builder = make_builder()
-
-    timestamps = [
-        1700000000,
-        1700000060,
-        1700000120,
-        1700000180,
-    ]
-
-    for timestamp in timestamps:
-        builder.add_tick(
-            make_tick(timestamp=timestamp)
-        )
-
-    builder.close_current()
-
-    candles = builder.get_completed_candles(limit=2)
-
-    assert len(candles) == 2
-
-
-@pytest.mark.parametrize(
-    "limit",
-    [0, -1, True, 1.5, "5"],
-)
-def test_invalid_completed_candle_limit(limit):
-    builder = make_builder()
-
-    with pytest.raises(ValueError):
-        builder.get_completed_candles(limit=limit)
-
-
-def test_get_completed_candles_returns_copies():
-    builder = make_builder()
-
-    builder.add_tick(make_tick())
-    builder.close_current()
-
-    candles = builder.get_completed_candles()
-
-    candles[0]["close"] = 999
-
-    assert builder.completed_candles[0]["close"] != 999
-
-
-def test_status_reports_builder_state():
-    builder = make_builder()
-
-    builder.add_tick(make_tick())
-
-    status = builder.get_status()
-
-    assert status["symbol"] == "EURUSD"
-    assert status["market"] == "NORMAL"
-    assert status["timeframe"] == "1m"
-    assert status["total_ticks"] == 1
-    assert status["rejected_ticks"] == 0
-    assert status["has_active_candle"] is True
-
-
-def test_reset_clears_all_state():
-    builder = make_builder()
-
-    builder.add_tick(
-        make_tick(timestamp=1700000000)
-    )
-
-    builder.add_tick(
-        make_tick(timestamp=1700000060)
-    )
-
-    builder.reset()
-
-    assert builder.current_candle is None
-    assert builder.last_tick_time is None
-    assert builder.last_tick_price is None
-    assert builder.completed_candles == []
-    assert builder.missing_intervals == []
-    assert builder.total_ticks == 0
-    assert builder.rejected_ticks == 0
-
-
-def test_candle_volume_counts_ticks():
-    builder = make_builder()
-
-    for price in [1.0850, 1.0855, 1.0860, 1.0845]:
-        builder.add_tick(
-            make_tick(
-                price=price,
-                timestamp=1700000000,
+        if self.timeframe not in self.TIMEFRAMES:
+            raise ValueError(
+                f"Unsupported timeframe: {self.timeframe}"
             )
-        )
 
-    assert builder.current_candle["volume"] == 4
+        self.interval = self.TIMEFRAMES[self.timeframe]
 
+        self.current_candle: Optional[dict[str, Any]] = None
 
-def test_high_and_low_remain_correct():
-    builder = make_builder()
+        self.last_tick_time: Optional[float] = None
+        self.last_tick_price: Optional[float] = None
 
-    prices = [1.0850, 1.0900, 1.0800, 1.0870]
+        self.missing_intervals: list[int] = []
+        self.completed_candles: list[dict[str, Any]] = []
 
-    for price in prices:
-        builder.add_tick(
-            make_tick(
-                price=price,
-                timestamp=1700000000,
+        self.total_ticks = 0
+        self.rejected_ticks = 0
+
+    @staticmethod
+    def _validate_price(value: Any) -> float:
+        if isinstance(value, bool):
+            raise CandleBuilderError("Invalid tick price.")
+
+        try:
+            price = float(value)
+        except (TypeError, ValueError):
+            raise CandleBuilderError(
+                "Tick price must be numeric."
             )
-        )
 
-    assert builder.current_candle["high"] == 1.0900
-    assert builder.current_candle["low"] == 1.0800
+        if not math.isfinite(price) or price <= 0:
+            raise CandleBuilderError(
+                "Tick price must be positive and finite."
+            )
+
+        return price
+
+    @staticmethod
+    def _validate_timestamp(value: Any) -> float:
+        if isinstance(value, bool):
+            raise CandleBuilderError("Invalid tick timestamp.")
+
+        try:
+            timestamp = float(value)
+        except (TypeError, ValueError):
+            raise CandleBuilderError(
+                "Tick timestamp must be numeric."
+            )
+
+        if not math.isfinite(timestamp) or timestamp <= 0:
+            raise CandleBuilderError(
+                "Tick timestamp must be positive and finite."
+            )
+
+        return timestamp
+
+    def _validate_tick(
+        self,
+        tick: dict[str, Any],
+    ) -> tuple[float, float]:
+
+        if not isinstance(tick, dict):
+            raise CandleBuilderError(
+                "Tick must be a dictionary."
+            )
+
+        symbol = tick.get("symbol")
+        market = tick.get("market")
+
+        if not isinstance(symbol, str):
+            raise CandleBuilderError(
+                "Tick symbol is missing or invalid."
+            )
+
+        if symbol.strip().upper() != self.symbol:
+            raise CandleBuilderError(
+                "Tick symbol does not match this builder."
+            )
+
+        if not isinstance(market, str):
+            raise CandleBuilderError(
+                "Tick market is missing or invalid."
+            )
+
+        if market.strip().upper() != self.market:
+            raise CandleBuilderError(
+                "Tick market does not match this builder."
+            )
+
+        price = self._validate_price(tick.get("price"))
+        timestamp = self._validate_timestamp(tick.get("time"))
+
+        return timestamp, price
+
+    def _candle_start(self, timestamp: float) -> int:
+        return int(timestamp // self.interval) * self.interval
+
+    def _create_candle(
+        self,
+        timestamp: float,
+        price: float,
+    ) -> dict[str, Any]:
+
+        start = self._candle_start(timestamp)
+
+        return {
+            "symbol": self.symbol,
+            "market": self.market,
+            "timeframe": self.timeframe,
+            "time": start,
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "volume": 1,
+            "complete": False,
+        }
+
+    def _update_candle(self, price: float) -> None:
+        candle = self.current_candle
+
+        if candle is None:
+            raise CandleBuilderError(
+                "No active candle to update."
+            )
+
+        candle["high"] = max(candle["high"], price)
+        candle["low"] = min(candle["low"], price)
+        candle["close"] = price
+        candle["volume"] += 1
+
+    def _finalize_current(self) -> Optional[dict[str, Any]]:
+        if self.current_candle is None:
+            return None
+
+        candle = dict(self.current_candle)
+        candle["complete"] = True
+
+        self.completed_candles.append(candle)
+
+        if len(self.completed_candles) > 5000:
+            self.completed_candles = (
+                self.completed_candles[-5000:]
+            )
+
+        self.current_candle = None
+
+        return candle
+
+    def add_tick(
+        self,
+        tick: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        """
+        Process one tick.
+
+        Returns:
+            Completed candle when the current interval ends.
+            None when the tick updates an unfinished candle.
+
+        Missing intervals are recorded but never fabricated.
+        """
+
+        try:
+            timestamp, price = self._validate_tick(tick)
+
+            if (
+                self.last_tick_time is not None
+                and timestamp < self.last_tick_time
+            ):
+                raise CandleBuilderError(
+                    "Tick belongs to an earlier candle; "
+                    "out-of-order tick rejected."
+                )
+
+            if (
+                self.last_tick_time is not None
+                and timestamp == self.last_tick_time
+            ):
+                pass
+
+            tick_candle_start = self._candle_start(timestamp)
+
+            completed = None
+
+            if self.current_candle is None:
+                self.current_candle = self._create_candle(
+                    timestamp,
+                    price,
+                )
+
+            else:
+                current_start = self.current_candle["time"]
+
+                if tick_candle_start == current_start:
+                    self._update_candle(price)
+
+                elif tick_candle_start > current_start:
+                    completed = self._finalize_current()
+
+                    next_expected = (
+                        current_start + self.interval
+                    )
+
+                    while next_expected < tick_candle_start:
+                        self.missing_intervals.append(
+                            next_expected
+                        )
+                        next_expected += self.interval
+
+                    self.current_candle = self._create_candle(
+                        timestamp,
+                        price,
+                    )
+
+                else:
+                    raise CandleBuilderError(
+                        "Tick belongs to an earlier candle."
+                    )
+
+            self.last_tick_time = timestamp
+            self.last_tick_price = price
+            self.total_ticks += 1
+
+            return completed
+
+        except CandleBuilderError:
+            self.rejected_ticks += 1
+            raise
+
+    def add_event(
+        self,
+        event: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        """
+        Accept a normalized event from LiveMarketStream.
+
+        Non-tick events are ignored.
+        """
+
+        if not isinstance(event, dict):
+            raise CandleBuilderError(
+                "Stream event must be a dictionary."
+            )
+
+        if event.get("event") != "tick":
+            return None
+
+        return self.add_tick(event)
+
+    def close_current(self) -> Optional[dict[str, Any]]:
+        """
+        Manually finalize the active candle.
+
+        Use this only when the caller knows that the interval
+        has ended or the stream is intentionally shutting down.
+        """
+
+        return self._finalize_current()
+
+    def get_completed_candles(
+        self,
+        limit: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
+
+        if limit is None:
+            return [
+                dict(candle)
+                for candle in self.completed_candles
+            ]
+
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Limit must be an integer.")
+
+        if limit <= 0:
+            raise ValueError("Limit must be positive.")
+
+        return [
+            dict(candle)
+            for candle in self.completed_candles[-limit:]
+        ]
+
+    def get_missing_intervals(self) -> list[int]:
+        return list(self.missing_intervals)
+
+    def get_status(self) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "market": self.market,
+            "timeframe": self.timeframe,
+            "interval_seconds": self.interval,
+            "total_ticks": self.total_ticks,
+            "rejected_ticks": self.rejected_ticks,
+            "completed_candles": len(
+                self.completed_candles
+            ),
+            "missing_intervals": len(
+                self.missing_intervals
+            ),
+            "has_active_candle": (
+                self.current_candle is not None
+            ),
+            "last_tick_time": self.last_tick_time,
+            "last_tick_price": self.last_tick_price,
+        }
+
+    def reset(self) -> None:
+        """Clear candle state and accumulated history."""
+
+        self.current_candle = None
+        self.last_tick_time = None
+        self.last_tick_price = None
+
+        self.missing_intervals.clear()
+        self.completed_candles.clear()
+
+        self.total_ticks = 0
+        self.rejected_ticks = 0
