@@ -1,8 +1,29 @@
-import logging
-from collections import defaultdict
-from datetime import datetime, timezone
+"""
+SPECTRA-AI Candle Builder
 
-logger = logging.getLogger("SPECTRA.CANDLES")
+Converts live market ticks into OHLC candles.
+
+Features:
+- Supports NORMAL and OTC markets.
+- Supports multiple timeframes.
+- Uses Unix timestamps without timezone offsets.
+- Rejects invalid and out-of-order ticks.
+- Detects missing candle intervals.
+- Does not fabricate candles for missing data.
+- Does not place trades.
+"""
+
+import math
+import logging
+
+from typing import Any, Optional
+
+
+logger = logging.getLogger("SPECTRA.CANDLE_BUILDER")
+
+
+class CandleBuilderError(Exception):
+    """Raised when candle construction fails."""
 
 
 class CandleBuilder:
@@ -15,220 +36,349 @@ class CandleBuilder:
         "2m": 120,
         "3m": 180,
         "5m": 300,
-        "15m": 900,
     }
 
-    # Pocket Option OTC timestamps require
-    # normalization according to the provider's
-    # documented UTC+2 clock convention.
+    VALID_MARKETS = {"NORMAL", "OTC"}
 
-    OFFSETS = {
-        "OTC": 7200,
-        "NORMAL": 0,
-    }
+    def __init__(
+        self,
+        symbol: str,
+        market: str = "NORMAL",
+        timeframe: str = "1m",
+    ):
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise ValueError("A valid symbol is required.")
 
-    def __init__(self, timeframes=None):
+        if not isinstance(market, str):
+            raise ValueError("Market must be a string.")
 
-        self.timeframes = timeframes or [
-            "15s",
-            "30s",
-            "1m",
-            "3m",
-            "5m",
-        ]
+        if not isinstance(timeframe, str):
+            raise ValueError("Timeframe must be a string.")
 
-        for tf in self.timeframes:
-            if tf not in self.TIMEFRAMES:
-                raise ValueError(
-                    f"Unsupported timeframe: {tf}"
-                )
+        self.symbol = symbol.strip().upper()
+        self.market = market.strip().upper()
+        self.timeframe = timeframe.strip().lower()
 
-        self.active = {}
-        self.completed = defaultdict(list)
-        self.last_timestamp = {}
+        if self.market not in self.VALID_MARKETS:
+            raise ValueError("Market must be NORMAL or OTC.")
 
-    def add_tick(self, tick):
-
-        symbol = tick.get("symbol")
-        market = tick.get("market", "OTC").upper()
-
-        if not symbol:
-            return []
-
-        if market not in self.OFFSETS:
-            return []
-
-        try:
-            price = float(tick["price"])
-            timestamp = int(tick["timestamp"])
-        except (KeyError, TypeError, ValueError):
-            return []
-
-        if price <= 0 or timestamp <= 0:
-            return []
-
-        normalized_time = (
-            timestamp - self.OFFSETS[market]
-        )
-
-        completed = []
-
-        for timeframe in self.timeframes:
-
-            seconds = self.TIMEFRAMES[timeframe]
-
-            bucket = (
-                normalized_time // seconds
-            ) * seconds
-
-            key = (
-                market,
-                symbol,
-                timeframe,
+        if self.timeframe not in self.TIMEFRAMES:
+            raise ValueError(
+                f"Unsupported timeframe: {self.timeframe}"
             )
 
-            previous_timestamp = self.last_timestamp.get(key)
+        self.interval = self.TIMEFRAMES[self.timeframe]
 
-            if (
-                previous_timestamp is not None
-                and normalized_time < previous_timestamp
-            ):
-                logger.warning(
-                    "Out-of-order tick rejected: %s",
-                    symbol,
-                )
-                continue
+        self.current_candle: Optional[dict[str, Any]] = None
 
-            current = self.active.get(key)
+        self.last_tick_time: Optional[float] = None
+        self.last_tick_price: Optional[float] = None
 
-            if current is None:
+        self.missing_intervals: list[int] = []
+        self.completed_candles: list[dict[str, Any]] = []
 
-                self.active[key] = {
-                    "market": market,
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                    "time": bucket,
-                    "open": price,
-                    "high": price,
-                    "low": price,
-                    "close": price,
-                    "tick_count": 1,
-                }
-
-            elif bucket == current["time"]:
-
-                current["high"] = max(
-                    current["high"], price
-                )
-
-                current["low"] = min(
-                    current["low"], price
-                )
-
-                current["close"] = price
-
-                current["tick_count"] += 1
-
-            elif bucket > current["time"]:
-
-                candle = self._finalize(current)
-
-                completed.append(candle)
-
-                self.active[key] = {
-                    "market": market,
-                    "symbol": symbol,
-                    "timeframe": timeframe,
-                    "time": bucket,
-                    "open": price,
-                    "high": price,
-                    "low": price,
-                    "close": price,
-                    "tick_count": 1,
-                }
-
-            else:
-
-                logger.warning(
-                    "Late tick rejected: %s",
-                    symbol,
-                )
-
-            self.last_timestamp[key] = max(
-                normalized_time,
-                previous_timestamp or normalized_time,
-            )
-
-        return completed
+        self.total_ticks = 0
+        self.rejected_ticks = 0
 
     @staticmethod
-    def _finalize(candle):
+    def _validate_price(value: Any) -> float:
+        if isinstance(value, bool):
+            raise CandleBuilderError("Invalid tick price.")
 
-        result = dict(candle)
+        try:
+            price = float(value)
+        except (TypeError, ValueError):
+            raise CandleBuilderError(
+                "Tick price must be numeric."
+            )
 
-        result["time_utc"] = datetime.fromtimestamp(
-            result["time"],
-            tz=timezone.utc,
-        ).isoformat()
+        if not math.isfinite(price) or price <= 0:
+            raise CandleBuilderError(
+                "Tick price must be positive and finite."
+            )
 
-        result["closed"] = True
+        return price
 
-        return result
+    @staticmethod
+    def _validate_timestamp(value: Any) -> float:
+        if isinstance(value, bool):
+            raise CandleBuilderError("Invalid tick timestamp.")
 
-    def get_active_candle(
+        try:
+            timestamp = float(value)
+        except (TypeError, ValueError):
+            raise CandleBuilderError(
+                "Tick timestamp must be numeric."
+            )
+
+        if not math.isfinite(timestamp) or timestamp <= 0:
+            raise CandleBuilderError(
+                "Tick timestamp must be positive and finite."
+            )
+
+        return timestamp
+
+    def _validate_tick(
         self,
-        market,
-        symbol,
-        timeframe,
-    ):
+        tick: dict[str, Any],
+    ) -> tuple[float, float]:
 
-        key = (
-            market.upper(),
-            symbol,
-            timeframe,
-        )
+        if not isinstance(tick, dict):
+            raise CandleBuilderError(
+                "Tick must be a dictionary."
+            )
 
-        candle = self.active.get(key)
+        symbol = tick.get("symbol")
+        market = tick.get("market")
 
-        return dict(candle) if candle else None
+        if not isinstance(symbol, str):
+            raise CandleBuilderError(
+                "Tick symbol is missing or invalid."
+            )
+
+        if symbol.strip().upper() != self.symbol:
+            raise CandleBuilderError(
+                "Tick symbol does not match this builder."
+            )
+
+        if not isinstance(market, str):
+            raise CandleBuilderError(
+                "Tick market is missing or invalid."
+            )
+
+        if market.strip().upper() != self.market:
+            raise CandleBuilderError(
+                "Tick market does not match this builder."
+            )
+
+        price = self._validate_price(tick.get("price"))
+        timestamp = self._validate_timestamp(tick.get("time"))
+
+        return timestamp, price
+
+    def _candle_start(self, timestamp: float) -> int:
+        return int(timestamp // self.interval) * self.interval
+
+    def _create_candle(
+        self,
+        timestamp: float,
+        price: float,
+    ) -> dict[str, Any]:
+
+        start = self._candle_start(timestamp)
+
+        return {
+            "symbol": self.symbol,
+            "market": self.market,
+            "timeframe": self.timeframe,
+            "time": start,
+            "open": price,
+            "high": price,
+            "low": price,
+            "close": price,
+            "volume": 1,
+            "complete": False,
+        }
+
+    def _update_candle(self, price: float) -> None:
+        candle = self.current_candle
+
+        if candle is None:
+            raise CandleBuilderError(
+                "No active candle to update."
+            )
+
+        candle["high"] = max(candle["high"], price)
+        candle["low"] = min(candle["low"], price)
+        candle["close"] = price
+        candle["volume"] += 1
+
+    def _finalize_current(self) -> Optional[dict[str, Any]]:
+        if self.current_candle is None:
+            return None
+
+        candle = dict(self.current_candle)
+        candle["complete"] = True
+
+        self.completed_candles.append(candle)
+
+        # Prevent unbounded memory growth.
+        if len(self.completed_candles) > 5000:
+            self.completed_candles = (
+                self.completed_candles[-5000:]
+            )
+
+        self.current_candle = None
+
+        return candle
+
+    def add_tick(
+        self,
+        tick: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        """
+        Process one tick.
+
+        Returns:
+            Completed candle when the current interval ends.
+            None when the tick updates an unfinished candle.
+
+        Missing intervals are recorded but never fabricated.
+        """
+
+        try:
+            timestamp, price = self._validate_tick(tick)
+
+            if (
+                self.last_tick_time is not None
+                and timestamp < self.last_tick_time
+            ):
+                raise CandleBuilderError(
+                    "Out-of-order tick rejected."
+                )
+
+            if (
+                self.last_tick_time is not None
+                and timestamp == self.last_tick_time
+            ):
+                # Multiple prices can legitimately share a timestamp.
+                # Their arrival order determines the candle close.
+                pass
+
+            tick_candle_start = self._candle_start(timestamp)
+
+            completed = None
+
+            if self.current_candle is None:
+                self.current_candle = self._create_candle(
+                    timestamp,
+                    price,
+                )
+
+            else:
+                current_start = self.current_candle["time"]
+
+                if tick_candle_start == current_start:
+                    self._update_candle(price)
+
+                elif tick_candle_start > current_start:
+                    completed = self._finalize_current()
+
+                    next_expected = (
+                        current_start + self.interval
+                    )
+
+                    while next_expected < tick_candle_start:
+                        self.missing_intervals.append(
+                            next_expected
+                        )
+                        next_expected += self.interval
+
+                    self.current_candle = self._create_candle(
+                        timestamp,
+                        price,
+                    )
+
+                else:
+                    raise CandleBuilderError(
+                        "Tick belongs to an earlier candle."
+                    )
+
+            self.last_tick_time = timestamp
+            self.last_tick_price = price
+            self.total_ticks += 1
+
+            return completed
+
+        except CandleBuilderError:
+            self.rejected_ticks += 1
+            raise
+
+    def add_event(
+        self,
+        event: dict[str, Any],
+    ) -> Optional[dict[str, Any]]:
+        """
+        Accept a normalized event from LiveMarketStream.
+
+        Non-tick events are ignored.
+        """
+
+        if not isinstance(event, dict):
+            raise CandleBuilderError(
+                "Stream event must be a dictionary."
+            )
+
+        if event.get("event") != "tick":
+            return None
+
+        return self.add_tick(event)
+
+    def close_current(self) -> Optional[dict[str, Any]]:
+        """
+        Manually finalize the active candle.
+
+        Use this only when the caller knows that the interval
+        has ended or the stream is intentionally shutting down.
+        """
+
+        return self._finalize_current()
 
     def get_completed_candles(
         self,
-        market,
-        symbol,
-        timeframe,
-    ):
+        limit: Optional[int] = None,
+    ) -> list[dict[str, Any]]:
 
-        key = (
-            market.upper(),
-            symbol,
-            timeframe,
-        )
+        if limit is None:
+            return [
+                dict(candle)
+                for candle in self.completed_candles
+            ]
 
-        return list(self.completed[key])
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("Limit must be an integer.")
 
-    def clear_completed(
-        self,
-        market,
-        symbol,
-        timeframe,
-    ):
+        if limit <= 0:
+            raise ValueError("Limit must be positive.")
 
-        key = (
-            market.upper(),
-            symbol,
-            timeframe,
-        )
+        return [
+            dict(candle)
+            for candle in self.completed_candles[-limit:]
+        ]
 
-        self.completed[key].clear()
+    def get_missing_intervals(self) -> list[int]:
+        return list(self.missing_intervals)
 
-    def get_status(self):
-
+    def get_status(self) -> dict[str, Any]:
         return {
-            "active_candles": len(self.active),
-            "tracked_instruments": len({
-                (key[0], key[1])
-                for key in self.active
-            }),
-            "timeframes": self.timeframes,
+            "symbol": self.symbol,
+            "market": self.market,
+            "timeframe": self.timeframe,
+            "interval_seconds": self.interval,
+            "total_ticks": self.total_ticks,
+            "rejected_ticks": self.rejected_ticks,
+            "completed_candles": len(
+                self.completed_candles
+            ),
+            "missing_intervals": len(
+                self.missing_intervals
+            ),
+            "has_active_candle": (
+                self.current_candle is not None
+            ),
+            "last_tick_time": self.last_tick_time,
+            "last_tick_price": self.last_tick_price,
         }
+
+    def reset(self) -> None:
+        """Clear candle state and accumulated history."""
+
+        self.current_candle = None
+        self.last_tick_time = None
+        self.last_tick_price = None
+
+        self.missing_intervals.clear()
+        self.completed_candles.clear()
+
+        self.total_ticks = 0
+        self.rejected_ticks = 0
