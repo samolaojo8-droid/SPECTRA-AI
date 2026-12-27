@@ -1,0 +1,460 @@
+import asyncio
+
+import pytest
+
+from data.stream_coordinator import (
+    StreamCoordinator,
+    StreamCoordinatorError,
+)
+
+from data.live_stream import LiveStreamError
+
+
+class MockStream:
+
+    def __init__(self, events=None, error=None):
+        self.events = events or []
+        self.error = error
+        self.received_symbols = None
+        self.received_market = None
+        self.received_params = None
+
+    async def connect(
+        self,
+        symbols,
+        market="NORMAL",
+        params=None,
+    ):
+        self.received_symbols = symbols
+        self.received_market = market
+        self.received_params = params
+
+        for event in self.events:
+            yield event
+
+        if self.error:
+            raise self.error
+
+
+def run_async(coroutine):
+    return asyncio.run(coroutine)
+
+
+def make_tick(
+    symbol="EURUSD",
+    market="NORMAL",
+    price=1.085,
+    timestamp=1700000000,
+):
+    return {
+        "event": "tick",
+        "symbol": symbol,
+        "market": market,
+        "price": price,
+        "time": timestamp,
+    }
+
+
+def make_coordinator(events=None, market="NORMAL"):
+    stream = MockStream(events=events)
+
+    coordinator = StreamCoordinator(
+        stream=stream,
+        market=market,
+        timeframe="1m",
+    )
+
+    return coordinator, stream
+
+
+def test_coordinator_initialization():
+    coordinator, _ = make_coordinator()
+
+    assert coordinator.market == "NORMAL"
+    assert coordinator.timeframe == "1m"
+    assert coordinator.running is False
+    assert coordinator.builders == {}
+
+
+@pytest.mark.parametrize(
+    "market,timeframe",
+    [
+        ("INVALID", "1m"),
+        ("NORMAL", "10m"),
+        ("", "1m"),
+    ],
+)
+def test_invalid_configuration_rejected(market, timeframe):
+    with pytest.raises(ValueError):
+        StreamCoordinator(
+            stream=MockStream(),
+            market=market,
+            timeframe=timeframe,
+        )
+
+
+def test_non_tick_event_is_ignored():
+    coordinator, _ = make_coordinator()
+
+    result = coordinator.process_event({
+        "event": "connected",
+        "message": "ready",
+    })
+
+    assert result is None
+    assert coordinator.ignored_events == 1
+    assert coordinator.received_events == 1
+
+
+def test_valid_tick_creates_builder():
+    coordinator, _ = make_coordinator()
+
+    result = coordinator.process_event(make_tick())
+
+    assert result is None
+    assert "EURUSD" in coordinator.builders
+    assert coordinator.received_ticks == 1
+
+
+def test_completed_candle_is_returned():
+    coordinator, _ = make_coordinator()
+
+    coordinator.process_event(
+        make_tick(timestamp=1700000000)
+    )
+
+    result = coordinator.process_event(
+        make_tick(timestamp=1700000060)
+    )
+
+    assert result is not None
+    assert result["symbol"] == "EURUSD"
+    assert result["complete"] is True
+    assert coordinator.completed_candles == 1
+
+
+def test_multiple_symbols_use_separate_builders():
+    coordinator, _ = make_coordinator()
+
+    coordinator.process_event(
+        make_tick(symbol="EURUSD")
+    )
+
+    coordinator.process_event(
+        make_tick(
+            symbol="GBPUSD",
+            price=1.2500,
+        )
+    )
+
+    assert len(coordinator.builders) == 2
+    assert coordinator.get_builder("EURUSD") is not None
+    assert coordinator.get_builder("GBPUSD") is not None
+
+
+def test_market_mismatch_rejected():
+    coordinator, _ = make_coordinator()
+
+    with pytest.raises(
+        StreamCoordinatorError,
+        match="market",
+    ):
+        coordinator.process_event(
+            make_tick(market="OTC")
+        )
+
+    assert coordinator.rejected_ticks == 1
+
+
+def test_invalid_symbol_rejected():
+    coordinator, _ = make_coordinator()
+
+    with pytest.raises(StreamCoordinatorError):
+        coordinator.process_event({
+            "event": "tick",
+            "symbol": "",
+            "market": "NORMAL",
+            "price": 1.085,
+            "time": 1700000000,
+        })
+
+    assert coordinator.rejected_ticks == 1
+
+
+def test_invalid_event_rejected():
+    coordinator, _ = make_coordinator()
+
+    with pytest.raises(StreamCoordinatorError):
+        coordinator.process_event(None)
+
+
+def test_invalid_tick_is_counted_as_rejected():
+    coordinator, _ = make_coordinator()
+
+    coordinator.process_event(make_tick())
+
+    result = coordinator.process_event(
+        make_tick(
+            price=-1,
+            timestamp=1700000010,
+        )
+    )
+
+    assert result is None
+    assert coordinator.rejected_ticks == 1
+
+
+def test_normal_and_otc_coordinators_are_separate():
+    normal, _ = make_coordinator(market="NORMAL")
+    otc, _ = make_coordinator(market="OTC")
+
+    normal.process_event(
+        make_tick(market="NORMAL")
+    )
+
+    otc.process_event(
+        make_tick(market="OTC")
+    )
+
+    assert normal.market == "NORMAL"
+    assert otc.market == "OTC"
+
+    assert (
+        normal.get_builder("EURUSD").market
+        == "NORMAL"
+    )
+
+    assert (
+        otc.get_builder("EURUSD").market
+        == "OTC"
+    )
+
+
+def test_get_builder_normalizes_symbol():
+    coordinator, _ = make_coordinator()
+
+    coordinator.process_event(make_tick())
+
+    assert coordinator.get_builder("eurusd") is not None
+
+
+def test_unknown_builder_returns_none():
+    coordinator, _ = make_coordinator()
+
+    assert coordinator.get_builder("EURUSD") is None
+
+
+def test_get_all_completed_candles():
+    coordinator, _ = make_coordinator()
+
+    for timestamp in [
+        1700000000,
+        1700000060,
+        1700000120,
+    ]:
+        coordinator.process_event(
+            make_tick(timestamp=timestamp)
+        )
+
+    result = coordinator.get_all_completed_candles()
+
+    assert "EURUSD" in result
+    assert len(result["EURUSD"]) == 2
+
+
+def test_status_reports_activity():
+    coordinator, _ = make_coordinator()
+
+    coordinator.process_event(make_tick())
+
+    status = coordinator.get_status()
+
+    assert status["market"] == "NORMAL"
+    assert status["received_events"] == 1
+    assert status["received_ticks"] == 1
+    assert status["symbols"] == ["EURUSD"]
+
+
+def test_reset_clears_state():
+    coordinator, _ = make_coordinator()
+
+    coordinator.process_event(make_tick())
+
+    coordinator.reset()
+
+    assert coordinator.builders == {}
+    assert coordinator.received_events == 0
+    assert coordinator.received_ticks == 0
+    assert coordinator.completed_candles == 0
+    assert coordinator.rejected_ticks == 0
+    assert coordinator.ignored_events == 0
+
+
+def test_reset_while_running_is_rejected():
+    coordinator, _ = make_coordinator()
+
+    coordinator.running = True
+
+    with pytest.raises(
+        StreamCoordinatorError,
+        match="Stop the coordinator",
+    ):
+        coordinator.reset()
+
+
+def test_run_yields_completed_candles():
+    async def scenario():
+        events = [
+            make_tick(timestamp=1700000000),
+            make_tick(timestamp=1700000060),
+            make_tick(timestamp=1700000120),
+        ]
+
+        coordinator, stream = make_coordinator(events)
+
+        results = []
+
+        async for candle in coordinator.run(
+            symbols=["EURUSD"]
+        ):
+            results.append(candle)
+
+        assert len(results) == 2
+        assert results[0]["complete"] is True
+        assert results[1]["complete"] is True
+
+        assert stream.received_symbols == ["EURUSD"]
+        assert stream.received_market == "NORMAL"
+        assert coordinator.running is False
+
+    run_async(scenario())
+
+
+def test_run_removes_duplicate_symbols():
+    async def scenario():
+        coordinator, stream = make_coordinator([])
+
+        async for _ in coordinator.run(
+            symbols=["eurusd", "EURUSD", "gbpusd"]
+        ):
+            pass
+
+        assert stream.received_symbols == [
+            "EURUSD",
+            "GBPUSD",
+        ]
+
+    run_async(scenario())
+
+
+@pytest.mark.parametrize(
+    "symbols",
+    [
+        [],
+        None,
+        ["EURUSD", ""],
+        ["EURUSD", 123],
+    ],
+)
+def test_run_rejects_invalid_symbols(symbols):
+    async def scenario():
+        coordinator, _ = make_coordinator()
+
+        with pytest.raises(ValueError):
+            async for _ in coordinator.run(symbols=symbols):
+                pass
+
+    run_async(scenario())
+
+
+def test_run_rejects_second_concurrent_start():
+    async def scenario():
+        coordinator, _ = make_coordinator()
+
+        coordinator.running = True
+
+        with pytest.raises(
+            StreamCoordinatorError,
+            match="already running",
+        ):
+            async for _ in coordinator.run(
+                symbols=["EURUSD"]
+            ):
+                pass
+
+        coordinator.running = False
+
+    run_async(scenario())
+
+
+def test_run_passes_custom_provider_parameters():
+    async def scenario():
+        coordinator, stream = make_coordinator([])
+
+        async for _ in coordinator.run(
+            symbols=["EURUSD"],
+            params={
+                "instrument": "EURUSD",
+                "feed": "demo",
+            },
+        ):
+            pass
+
+        assert stream.received_params == {
+            "instrument": "EURUSD",
+            "feed": "demo",
+        }
+
+    run_async(scenario())
+
+
+def test_run_propagates_live_stream_error():
+    async def scenario():
+        coordinator, _ = make_coordinator([])
+
+        coordinator.stream.error = LiveStreamError(
+            "Connection failed"
+        )
+
+        with pytest.raises(LiveStreamError):
+            async for _ in coordinator.run(
+                symbols=["EURUSD"]
+            ):
+                pass
+
+        assert coordinator.running is False
+
+    run_async(scenario())
+
+
+def test_run_wraps_unexpected_errors():
+    async def scenario():
+        coordinator, _ = make_coordinator([])
+
+        coordinator.stream.error = RuntimeError(
+            "Unexpected failure"
+        )
+
+        with pytest.raises(StreamCoordinatorError):
+            async for _ in coordinator.run(
+                symbols=["EURUSD"]
+            ):
+                pass
+
+        assert coordinator.running is False
+
+    run_async(scenario())
+
+
+def test_run_cannot_leave_coordinator_running():
+    async def scenario():
+        coordinator, _ = make_coordinator([])
+
+        async for _ in coordinator.run(
+            symbols=["EURUSD"]
+        ):
+            pass
+
+        assert coordinator.running is False
+
+    run_async(scenario())
