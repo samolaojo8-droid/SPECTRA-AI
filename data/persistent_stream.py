@@ -1,4 +1,5 @@
 import logging
+import os
 
 from typing import Any, AsyncIterator, Dict, Optional
 
@@ -21,6 +22,8 @@ class PersistentStream:
         self,
         coordinator: StreamCoordinator,
         repository: Optional[CandleRepository] = None,
+        symbols: Optional[list[str]] = None,
+        stream_params: Optional[dict[str, Any]] = None,
     ):
         if coordinator is None:
             raise PersistentStreamError(
@@ -28,10 +31,76 @@ class PersistentStream:
             )
 
         self.coordinator = coordinator
+
         self.repository = (
             repository
             if repository is not None
             else CandleRepository()
+        )
+
+        # Resolve symbols from explicit configuration
+        # or the SPECTRA_SYMBOLS environment variable.
+
+        configured_symbols = symbols
+
+        if configured_symbols is None:
+            environment_symbols = os.getenv(
+                "SPECTRA_SYMBOLS",
+                "",
+            )
+
+            if environment_symbols.strip():
+                configured_symbols = [
+                    symbol.strip()
+                    for symbol in environment_symbols.split(",")
+                    if symbol.strip()
+                ]
+
+        if configured_symbols is not None:
+            if (
+                not isinstance(
+                    configured_symbols,
+                    (list, tuple, set),
+                )
+                or not configured_symbols
+            ):
+                raise ValueError(
+                    "symbols must be a non-empty collection."
+                )
+
+            normalized_symbols = []
+
+            for symbol in configured_symbols:
+                if (
+                    not isinstance(symbol, str)
+                    or not symbol.strip()
+                ):
+                    raise ValueError(
+                        "Every configured symbol must be a non-empty string."
+                    )
+
+                normalized = symbol.strip().upper()
+
+                if normalized not in normalized_symbols:
+                    normalized_symbols.append(normalized)
+
+            self.symbols = normalized_symbols
+
+        else:
+            self.symbols = None
+
+        if stream_params is not None and not isinstance(
+            stream_params,
+            dict,
+        ):
+            raise ValueError(
+                "stream_params must be a dictionary."
+            )
+
+        self.stream_params = (
+            dict(stream_params)
+            if stream_params is not None
+            else None
         )
 
         self.running = False
@@ -98,7 +167,20 @@ class PersistentStream:
         )
 
         try:
-            async for candle in self.coordinator.run():
+
+            # Pass symbols to the real StreamCoordinator.
+            # Keep compatibility with existing mock coordinators
+            # that implement run() without arguments.
+
+            if self.symbols is not None:
+                coordinator_stream = self.coordinator.run(
+                    symbols=self.symbols,
+                    params=self.stream_params,
+                )
+            else:
+                coordinator_stream = self.coordinator.run()
+
+            async for candle in coordinator_stream:
 
                 self.candles_received += 1
 
@@ -182,6 +264,7 @@ class PersistentStream:
             "persistence_errors": self.persistence_errors,
             "market": self.coordinator.market,
             "timeframe": self.coordinator.timeframe,
+            "symbols": self.symbols or [],
         }
 
     def close(self) -> None:
