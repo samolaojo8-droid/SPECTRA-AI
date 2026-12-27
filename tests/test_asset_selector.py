@@ -1,4 +1,5 @@
 import asyncio
+import math
 
 import pytest
 
@@ -7,13 +8,13 @@ from data.market_data import MarketDataError
 
 
 # ============================================================
-# MOCK MARKET DATA
+# MOCK MARKET DATA CLIENT
 # ============================================================
 
 class FakeMarketDataClient:
 
     def __init__(self, symbols=None):
-        self.symbols = symbols or []
+        self.symbols = symbols if symbols is not None else []
         self.calls = []
 
     async def get_symbols(self, market):
@@ -33,7 +34,6 @@ class FakeAnalysisPipeline:
 
         self.results = results or {}
         self.failures = failures or {}
-
         self.calls = []
 
     async def analyze(
@@ -63,7 +63,7 @@ class FakeAnalysisPipeline:
 
 
 # ============================================================
-# TEST DATA
+# TEST DATA FACTORY
 # ============================================================
 
 def make_result(
@@ -71,10 +71,11 @@ def make_result(
     score,
     signal="BUY",
     qualified=True,
+    status="SUCCESS",
 ):
 
     return {
-        "status": "SUCCESS",
+        "status": status,
         "symbol": symbol,
         "market": "NORMAL",
         "timeframe": "1m",
@@ -112,20 +113,75 @@ def make_selector(
 
 
 # ============================================================
-# SYMBOL NORMALIZATION TESTS
+# CONFIGURATION VALIDATION
+# ============================================================
+
+@pytest.mark.parametrize(
+    "max_assets",
+    [
+        0,
+        -1,
+        -10,
+        1.5,
+        "10",
+        None,
+        True,
+    ],
+)
+def test_invalid_max_assets_rejected(max_assets):
+
+    with pytest.raises(ValueError):
+
+        AssetSelector(
+            max_assets=max_assets
+        )
+
+
+@pytest.mark.parametrize(
+    "minimum_score",
+    [
+        -1,
+        101,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        "80",
+        None,
+        True,
+    ],
+)
+def test_invalid_minimum_score_rejected(minimum_score):
+
+    with pytest.raises(ValueError):
+
+        AssetSelector(
+            minimum_score=minimum_score
+        )
+
+
+def test_valid_configuration_accepted():
+
+    selector = AssetSelector(
+        max_assets=5,
+        minimum_score=85,
+    )
+
+    assert selector.max_assets == 5
+
+    assert selector.minimum_score == 85
+
+
+# ============================================================
+# SYMBOL NORMALIZATION
 # ============================================================
 
 def test_normalize_string_symbols():
 
-    response = [
+    result = AssetSelector.normalize_symbols([
         "EURUSD",
         "GBPUSD",
         "USDJPY",
-    ]
-
-    result = AssetSelector.normalize_symbols(
-        response
-    )
+    ])
 
     assert result == [
         "EURUSD",
@@ -136,16 +192,12 @@ def test_normalize_string_symbols():
 
 def test_normalize_dictionary_symbols():
 
-    response = [
+    result = AssetSelector.normalize_symbols([
         {"symbol": "EURUSD"},
         {"symbol": "GBPUSD"},
         {"name": "USDJPY"},
         {"ticker": "XAUUSD"},
-    ]
-
-    result = AssetSelector.normalize_symbols(
-        response
-    )
+    ])
 
     assert result == [
         "EURUSD",
@@ -157,16 +209,12 @@ def test_normalize_dictionary_symbols():
 
 def test_normalize_removes_duplicates():
 
-    response = [
+    result = AssetSelector.normalize_symbols([
         "EURUSD",
         "GBPUSD",
         "EURUSD",
         {"symbol": "GBPUSD"},
-    ]
-
-    result = AssetSelector.normalize_symbols(
-        response
-    )
+    ])
 
     assert result == [
         "EURUSD",
@@ -176,18 +224,14 @@ def test_normalize_removes_duplicates():
 
 def test_normalize_ignores_invalid_entries():
 
-    response = [
+    result = AssetSelector.normalize_symbols([
         "EURUSD",
         "",
         None,
         123,
         {},
         {"symbol": "GBPUSD"},
-    ]
-
-    result = AssetSelector.normalize_symbols(
-        response
-    )
+    ])
 
     assert result == [
         "EURUSD",
@@ -197,14 +241,10 @@ def test_normalize_ignores_invalid_entries():
 
 def test_normalize_strips_whitespace():
 
-    response = [
+    result = AssetSelector.normalize_symbols([
         " EURUSD ",
         " GBPUSD ",
-    ]
-
-    result = AssetSelector.normalize_symbols(
-        response
-    )
+    ])
 
     assert result == [
         "EURUSD",
@@ -222,6 +262,141 @@ def test_normalize_rejects_non_list_response():
 
 
 # ============================================================
+# ANALYSIS RESULT VALIDATION
+# ============================================================
+
+def test_valid_analysis_result_accepted():
+
+    result = make_result(
+        "EURUSD",
+        90,
+    )
+
+    assert AssetSelector.validate_analysis_result(
+        result,
+        "EURUSD",
+    ) is True
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        None,
+        [],
+        "invalid",
+        123,
+    ],
+)
+def test_non_dictionary_analysis_rejected(result):
+
+    assert AssetSelector.validate_analysis_result(
+        result,
+        "EURUSD",
+    ) is False
+
+
+def test_failed_analysis_status_rejected():
+
+    result = make_result(
+        "EURUSD",
+        90,
+        status="REJECTED",
+    )
+
+    assert AssetSelector.validate_analysis_result(
+        result,
+        "EURUSD",
+    ) is False
+
+
+def test_wrong_asset_identity_rejected():
+
+    result = make_result(
+        "GBPUSD",
+        95,
+    )
+
+    assert AssetSelector.validate_analysis_result(
+        result,
+        "EURUSD",
+    ) is False
+
+
+@pytest.mark.parametrize(
+    "score",
+    [
+        -1,
+        101,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        "90",
+        None,
+        True,
+    ],
+)
+def test_invalid_scores_rejected(score):
+
+    result = make_result(
+        "EURUSD",
+        score,
+    )
+
+    assert AssetSelector.validate_analysis_result(
+        result,
+        "EURUSD",
+    ) is False
+
+
+@pytest.mark.parametrize(
+    "signal",
+    [
+        "HOLD",
+        "WAITING",
+        "NO TRADE",
+        "",
+        None,
+        123,
+    ],
+)
+def test_invalid_signals_rejected(signal):
+
+    result = make_result(
+        "EURUSD",
+        90,
+        signal=signal,
+    )
+
+    assert AssetSelector.validate_analysis_result(
+        result,
+        "EURUSD",
+    ) is False
+
+
+@pytest.mark.parametrize(
+    "qualified",
+    [
+        "True",
+        1,
+        0,
+        None,
+    ],
+)
+def test_non_boolean_qualification_rejected(qualified):
+
+    result = make_result(
+        "EURUSD",
+        90,
+        qualified=qualified,
+    )
+
+    assert AssetSelector.validate_analysis_result(
+        result,
+        "EURUSD",
+    ) is False
+
+
+# ============================================================
 # EMPTY MARKET TESTS
 # ============================================================
 
@@ -236,7 +411,9 @@ def test_no_assets_returns_no_trade():
         result = await selector.select_asset()
 
         assert result["status"] == "NO_ASSETS"
+
         assert result["signal"] == "NO TRADE"
+
         assert result["qualified"] is False
 
     asyncio.run(scenario())
@@ -258,6 +435,7 @@ def test_invalid_symbol_entries_return_no_assets():
         result = await selector.select_asset()
 
         assert result["status"] == "NO_ASSETS"
+
         assert result["signal"] == "NO TRADE"
 
     asyncio.run(scenario())
@@ -280,20 +458,9 @@ def test_selects_highest_scoring_qualified_asset():
             ],
 
             results={
-                "EURUSD": make_result(
-                    "EURUSD",
-                    82,
-                ),
-
-                "GBPUSD": make_result(
-                    "GBPUSD",
-                    95,
-                ),
-
-                "USDJPY": make_result(
-                    "USDJPY",
-                    88,
-                ),
+                "EURUSD": make_result("EURUSD", 82),
+                "GBPUSD": make_result("GBPUSD", 95),
+                "USDJPY": make_result("USDJPY", 88),
             },
         )
 
@@ -337,7 +504,6 @@ def test_unqualified_asset_is_not_selected():
                 "GBPUSD": make_result(
                     "GBPUSD",
                     85,
-                    qualified=True,
                 ),
             },
         )
@@ -357,9 +523,7 @@ def test_score_below_minimum_is_not_selected():
 
         selector, _, _ = make_selector(
 
-            symbols=[
-                "EURUSD",
-            ],
+            symbols=["EURUSD"],
 
             results={
                 "EURUSD": make_result(
@@ -388,9 +552,7 @@ def test_wait_signal_is_not_selected():
 
         selector, _, _ = make_selector(
 
-            symbols=[
-                "EURUSD",
-            ],
+            symbols=["EURUSD"],
 
             results={
                 "EURUSD": make_result(
@@ -416,9 +578,7 @@ def test_sell_signal_can_be_selected():
 
         selector, _, _ = make_selector(
 
-            symbols=[
-                "GBPUSD",
-            ],
+            symbols=["GBPUSD"],
 
             results={
                 "GBPUSD": make_result(
@@ -479,6 +639,8 @@ def test_failed_asset_is_skipped():
 
         assert result["assets_analysed"] == 1
 
+        assert result["failed_assets"] == ["EURUSD"]
+
     asyncio.run(scenario())
 
 
@@ -494,13 +656,8 @@ def test_all_failed_analyses_return_analysis_failed():
             ],
 
             failures={
-                "EURUSD": MarketDataError(
-                    "First asset failed"
-                ),
-
-                "GBPUSD": MarketDataError(
-                    "Second asset failed"
-                ),
+                "EURUSD": MarketDataError("First failed"),
+                "GBPUSD": MarketDataError("Second failed"),
             },
         )
 
@@ -513,6 +670,8 @@ def test_all_failed_analyses_return_analysis_failed():
         assert result["qualified"] is False
 
         assert result["assets_examined"] == 2
+
+        assert result["assets_analysed"] == 0
 
     asyncio.run(scenario())
 
@@ -552,6 +711,109 @@ def test_unexpected_error_does_not_stop_scanning():
 
 
 # ============================================================
+# MALFORMED RESULT TESTS
+# ============================================================
+
+def test_malformed_result_is_skipped():
+
+    async def scenario():
+
+        selector, _, _ = make_selector(
+
+            symbols=[
+                "EURUSD",
+                "GBPUSD",
+            ],
+
+            results={
+                "EURUSD": {
+                    "status": "SUCCESS",
+                    "symbol": "EURUSD",
+                    "score": float("nan"),
+                    "signal": "BUY",
+                    "qualified": True,
+                },
+
+                "GBPUSD": make_result(
+                    "GBPUSD",
+                    90,
+                ),
+            },
+        )
+
+        result = await selector.select_asset()
+
+        assert result["status"] == "SELECTED"
+
+        assert result["selected_asset"] == "GBPUSD"
+
+        assert result["assets_analysed"] == 1
+
+        assert result["failed_assets"] == ["EURUSD"]
+
+    asyncio.run(scenario())
+
+
+def test_wrong_symbol_result_is_skipped():
+
+    async def scenario():
+
+        selector, _, _ = make_selector(
+
+            symbols=[
+                "EURUSD",
+                "GBPUSD",
+            ],
+
+            results={
+                "EURUSD": make_result(
+                    "GBPUSD",
+                    99,
+                ),
+
+                "GBPUSD": make_result(
+                    "GBPUSD",
+                    85,
+                ),
+            },
+        )
+
+        result = await selector.select_asset()
+
+        assert result["status"] == "SELECTED"
+
+        assert result["selected_asset"] == "GBPUSD"
+
+    asyncio.run(scenario())
+
+
+def test_failed_status_cannot_be_selected():
+
+    async def scenario():
+
+        selector, _, _ = make_selector(
+
+            symbols=["EURUSD"],
+
+            results={
+                "EURUSD": make_result(
+                    "EURUSD",
+                    99,
+                    status="REJECTED",
+                ),
+            },
+        )
+
+        result = await selector.select_asset()
+
+        assert result["status"] == "ANALYSIS_FAILED"
+
+        assert result["signal"] == "NO TRADE"
+
+    asyncio.run(scenario())
+
+
+# ============================================================
 # SCAN LIMIT TESTS
 # ============================================================
 
@@ -576,11 +838,8 @@ def test_selector_respects_max_assets():
         }
 
         selector, _, pipeline = make_selector(
-
             symbols=symbols,
-
             results=results,
-
             max_assets=2,
         )
 
@@ -605,9 +864,7 @@ def test_market_timeframe_and_limit_are_forwarded():
 
         selector, market_data, pipeline = make_selector(
 
-            symbols=[
-                "EURUSD",
-            ],
+            symbols=["EURUSD"],
 
             results={
                 "EURUSD": make_result(
@@ -623,9 +880,7 @@ def test_market_timeframe_and_limit_are_forwarded():
             limit=500,
         )
 
-        assert market_data.calls == [
-            "OTC",
-        ]
+        assert market_data.calls == ["OTC"]
 
         assert pipeline.calls[0] == {
             "symbol": "EURUSD",
