@@ -179,14 +179,19 @@ class CandleRepository:
         )
 
         if not isinstance(self.database_url, str):
-            raise ValueError("Database URL must be a string.")
+            raise ValueError(
+                "Database URL must be a string."
+            )
 
         if not self.database_url.strip():
-            raise ValueError("Database URL cannot be empty.")
+            raise ValueError(
+                "Database URL cannot be empty."
+            )
 
         self.engine = engine
 
         if self.engine is None:
+
             engine_options = {
                 "pool_pre_ping": True,
             }
@@ -210,6 +215,7 @@ class CandleRepository:
             Base.metadata.create_all(self.engine)
 
         except Exception as exc:
+
             logger.exception(
                 "Unable to initialize candle database."
             )
@@ -222,7 +228,9 @@ class CandleRepository:
     def _validate_market(market: Any) -> str:
 
         if not isinstance(market, str):
-            raise ValueError("Market must be a string.")
+            raise ValueError(
+                "Market must be a string."
+            )
 
         market = market.strip().upper()
 
@@ -237,15 +245,21 @@ class CandleRepository:
     def _validate_symbol(symbol: Any) -> str:
 
         if not isinstance(symbol, str):
-            raise ValueError("Symbol must be a string.")
+            raise ValueError(
+                "Symbol must be a string."
+            )
 
         symbol = symbol.strip().upper()
 
         if not symbol:
-            raise ValueError("Symbol cannot be empty.")
+            raise ValueError(
+                "Symbol cannot be empty."
+            )
 
         if len(symbol) > 40:
-            raise ValueError("Symbol is too long.")
+            raise ValueError(
+                "Symbol is too long."
+            )
 
         return symbol
 
@@ -253,7 +267,9 @@ class CandleRepository:
     def _validate_timeframe(timeframe: Any) -> str:
 
         if not isinstance(timeframe, str):
-            raise ValueError("Timeframe must be a string.")
+            raise ValueError(
+                "Timeframe must be a string."
+            )
 
         timeframe = timeframe.strip().lower()
 
@@ -288,14 +304,17 @@ class CandleRepository:
     ) -> float:
 
         if isinstance(value, bool):
-            raise ValueError(f"{field} is invalid.")
+            raise ValueError(
+                f"{field} is invalid."
+            )
 
         try:
             number = float(value)
-        except (TypeError, ValueError):
+
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
                 f"{field} must be numeric."
-            )
+            ) from exc
 
         if not math.isfinite(number) or number <= 0:
             raise ValueError(
@@ -311,7 +330,9 @@ class CandleRepository:
     ) -> dict[str, Any]:
 
         if not isinstance(candle, dict):
-            raise ValueError("Candle must be a dictionary.")
+            raise ValueError(
+                "Candle must be a dictionary."
+            )
 
         if candle.get("complete") is not True:
             raise ValueError(
@@ -362,7 +383,9 @@ class CandleRepository:
         )
 
         if high_price < low_price:
-            raise ValueError("High cannot be below low.")
+            raise ValueError(
+                "High cannot be below low."
+            )
 
         if high_price < max(open_price, close_price):
             raise ValueError(
@@ -386,7 +409,9 @@ class CandleRepository:
             )
 
         if not isinstance(provider, str) or not provider.strip():
-            raise ValueError("Provider must be a valid string.")
+            raise ValueError(
+                "Provider must be a valid string."
+            )
 
         return {
             "symbol": symbol,
@@ -407,12 +432,19 @@ class CandleRepository:
         provider: str = "UNKNOWN",
     ) -> dict[str, Any]:
 
-        normalized = self._normalize_candle(
-            candle,
-            provider,
-        )
+        try:
+            normalized = self._normalize_candle(
+                candle,
+                provider,
+            )
+
+        except (ValueError, TypeError) as exc:
+            raise RepositoryError(
+                str(exc)
+            ) from exc
 
         try:
+
             with self.Session() as session:
 
                 statement = select(MarketCandle).where(
@@ -438,7 +470,7 @@ class CandleRepository:
                 session.commit()
 
                 return {
-                    "status": "SAVED",
+                    "status": "SUCCESS",
                     "id": record.id,
                     "symbol": record.symbol,
                     "market": record.market,
@@ -447,7 +479,10 @@ class CandleRepository:
                 }
 
         except Exception as exc:
-            logger.exception("Candle storage failed.")
+
+            logger.exception(
+                "Candle storage failed."
+            )
 
             raise RepositoryError(
                 "Unable to save market candle."
@@ -460,17 +495,29 @@ class CandleRepository:
     ) -> dict[str, Any]:
 
         if not isinstance(candles, list):
-            raise ValueError("Candles must be a list.")
+            raise RepositoryError(
+                "Candles must be a list."
+            )
 
-        normalized = [
-            self._normalize_candle(candle, provider)
-            for candle in candles
-        ]
+        # Validate the entire batch before opening a transaction.
+        # This prevents partial storage when a candle is invalid.
+        try:
+
+            normalized = [
+                self._normalize_candle(candle, provider)
+                for candle in candles
+            ]
+
+        except (ValueError, TypeError) as exc:
+            raise RepositoryError(
+                str(exc)
+            ) from exc
 
         saved = 0
         duplicates = 0
 
         try:
+
             with self.Session() as session:
 
                 for candle in normalized:
@@ -504,6 +551,7 @@ class CandleRepository:
             }
 
         except Exception as exc:
+
             logger.exception(
                 "Batch candle storage failed."
             )
@@ -537,10 +585,14 @@ class CandleRepository:
             )
 
         if start_time is not None:
-            start_time = self._validate_timestamp(start_time)
+            start_time = self._validate_timestamp(
+                start_time
+            )
 
         if end_time is not None:
-            end_time = self._validate_timestamp(end_time)
+            end_time = self._validate_timestamp(
+                end_time
+            )
 
         if (
             start_time is not None
@@ -552,6 +604,7 @@ class CandleRepository:
             )
 
         try:
+
             with self.Session() as session:
 
                 statement = select(MarketCandle).where(
@@ -576,11 +629,14 @@ class CandleRepository:
                     .limit(limit)
                 )
 
-                records = session.scalars(statement).all()
+                records = session.scalars(
+                    statement
+                ).all()
 
                 results = []
 
                 for record in reversed(records):
+
                     results.append({
                         "symbol": record.symbol,
                         "market": record.market,
@@ -598,6 +654,7 @@ class CandleRepository:
                 return results
 
         except Exception as exc:
+
             logger.exception(
                 "Historical candle retrieval failed."
             )
@@ -638,11 +695,15 @@ class CandleRepository:
             )
 
         try:
+
             with self.Session() as session:
                 return session.scalar(statement) or 0
 
         except Exception as exc:
-            logger.exception("Candle count failed.")
+
+            logger.exception(
+                "Candle count failed."
+            )
 
             raise RepositoryError(
                 "Unable to count stored candles."
@@ -650,25 +711,50 @@ class CandleRepository:
 
     def delete_candles(
         self,
-        symbol: str,
-        market: str,
-        timeframe: str,
+        symbol: Optional[str] = None,
+        market: Optional[str] = None,
+        timeframe: Optional[str] = None,
     ) -> int:
 
         from sqlalchemy import delete
 
-        symbol = self._validate_symbol(symbol)
-        market = self._validate_market(market)
-        timeframe = self._validate_timeframe(timeframe)
+        # Require at least one filter to prevent accidental
+        # deletion of the entire candle database.
+        if (
+            symbol is None
+            and market is None
+            and timeframe is None
+        ):
+            raise ValueError(
+                "At least one deletion filter is required."
+            )
+
+        statement = delete(MarketCandle)
+
+        if symbol is not None:
+            symbol = self._validate_symbol(symbol)
+
+            statement = statement.where(
+                MarketCandle.symbol == symbol
+            )
+
+        if market is not None:
+            market = self._validate_market(market)
+
+            statement = statement.where(
+                MarketCandle.market == market
+            )
+
+        if timeframe is not None:
+            timeframe = self._validate_timeframe(timeframe)
+
+            statement = statement.where(
+                MarketCandle.timeframe == timeframe
+            )
 
         try:
-            with self.Session() as session:
 
-                statement = delete(MarketCandle).where(
-                    MarketCandle.symbol == symbol,
-                    MarketCandle.market == market,
-                    MarketCandle.timeframe == timeframe,
-                )
+            with self.Session() as session:
 
                 result = session.execute(statement)
                 session.commit()
@@ -676,7 +762,10 @@ class CandleRepository:
                 return result.rowcount or 0
 
         except Exception as exc:
-            logger.exception("Candle deletion failed.")
+
+            logger.exception(
+                "Candle deletion failed."
+            )
 
             raise RepositoryError(
                 "Unable to delete stored candles."
