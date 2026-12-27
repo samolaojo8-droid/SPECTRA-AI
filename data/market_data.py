@@ -1,9 +1,9 @@
-import os
-import math
 import logging
+import math
+import os
 
 from datetime import datetime, timezone
-from numbers import Real
+from typing import Any, Dict, List, Optional
 
 import httpx
 
@@ -11,28 +11,17 @@ import httpx
 logger = logging.getLogger("SPECTRA.DATA")
 
 
-# ============================================================
-# MARKET DATA ERROR
-# ============================================================
-
 class MarketDataError(Exception):
-    """Raised when market data cannot be retrieved or validated."""
     pass
 
-
-# ============================================================
-# MARKET DATA CLIENT
-# ============================================================
 
 class MarketDataClient:
 
     BASE_URL = "https://otcharts.com/v1"
 
-    PROVIDER = "OTCHARTS"
-
     VENUES = {
         "OTC": "otc",
-        "NORMAL": "po_live",
+        "NORMAL": "forex",
     }
 
     TIMEFRAMES = {
@@ -43,227 +32,60 @@ class MarketDataClient:
         "2m": 120,
         "3m": 180,
         "5m": 300,
+        "10m": 600,
+        "15m": 900,
+        "30m": 1800,
+        "1h": 3600,
+        "4h": 14400,
     }
-
-    MIN_CANDLES = 60
-    MAX_CANDLES = 5000
-
-    REQUEST_TIMEOUT = 15.0
-
-    # ========================================================
-    # INITIALIZATION
-    # ========================================================
 
     def __init__(
         self,
-        api_key=None,
-        timeout=None,
+        api_key: Optional[str] = None,
+        timeout: float = 15.0,
+        http_client: Optional[httpx.AsyncClient] = None,
     ):
-
         self.api_key = (
             api_key
-            if api_key is not None
-            else os.getenv("OTCHARTS_API_KEY", "")
-        )
+            or os.getenv("OTCHARTS_API_KEY", "")
+        ).strip()
 
-        self.timeout = (
-            timeout
-            if timeout is not None
-            else self.REQUEST_TIMEOUT
-        )
+        self.timeout = timeout
+        self.http_client = http_client
 
-        if (
-            isinstance(self.timeout, bool)
-            or not isinstance(self.timeout, Real)
-            or not math.isfinite(self.timeout)
-            or self.timeout <= 0
-        ):
-            raise ValueError(
-                "Request timeout must be a positive number."
-            )
+    def _validate_configuration(self):
 
-    # ========================================================
-    # REQUEST HEADERS
-    # ========================================================
-
-    def _headers(self):
-
-        headers = {
-            "Accept": "application/json",
-            "User-Agent": "SPECTRA-AI/1.0",
-        }
-
-        if self.api_key:
-
-            headers["Authorization"] = (
-                f"Bearer {self.api_key}"
-            )
-
-        return headers
-
-    # ========================================================
-    # HTTP REQUEST
-    # ========================================================
-
-    async def _get(
-        self,
-        endpoint,
-        params=None,
-    ):
-        """
-        Perform an asynchronous GET request.
-
-        Authentication and endpoint compatibility must
-        be verified against the provider before production.
-        """
-
-        if not isinstance(endpoint, str) or not endpoint:
-
+        if not self.api_key:
             raise MarketDataError(
-                "Invalid market data endpoint."
+                "OTCHARTS_API_KEY is not configured."
             )
 
-        url = (
-            f"{self.BASE_URL.rstrip('/')}/"
-            f"{endpoint.lstrip('/')}"
-        )
-
-        try:
-
-            async with httpx.AsyncClient(
-                timeout=self.timeout,
-                follow_redirects=False,
-            ) as client:
-
-                response = await client.get(
-                    url,
-                    params=params,
-                    headers=self._headers(),
-                )
-
-                response.raise_for_status()
-
-                try:
-
-                    data = response.json()
-
-                except ValueError as exc:
-
-                    raise MarketDataError(
-                        "Provider returned invalid JSON."
-                    ) from exc
-
-                if not isinstance(data, dict):
-
-                    raise MarketDataError(
-                        "Provider returned an invalid response."
-                    )
-
-                return data
-
-        except httpx.TimeoutException as exc:
-
-            logger.warning(
-                "Market data request timed out: %s",
-                endpoint,
-            )
-
+        if self.timeout <= 0:
             raise MarketDataError(
-                "Market data provider request timed out."
-            ) from exc
-
-        except httpx.HTTPStatusError as exc:
-
-            status = exc.response.status_code
-
-            logger.error(
-                "Provider HTTP error: %s",
-                status,
+                "Request timeout must be positive."
             )
 
-            raise MarketDataError(
-                f"Market data provider returned HTTP {status}."
-            ) from exc
-
-        except httpx.RequestError as exc:
-
-            logger.exception(
-                "Market data connection failed."
-            )
-
-            raise MarketDataError(
-                "Unable to connect to market data provider."
-            ) from exc
-
-        except MarketDataError:
-
-            raise
-
-        except Exception as exc:
-
-            logger.exception(
-                "Unexpected market data request failure."
-            )
-
-            raise MarketDataError(
-                "Unexpected market data request failure."
-            ) from exc
-
-    # ========================================================
-    # MARKET VALIDATION
-    # ========================================================
-
-    @classmethod
-    def normalize_market(cls, market):
+    @staticmethod
+    def _validate_market(market: str) -> str:
 
         if not isinstance(market, str):
-
             raise MarketDataError(
                 "Market must be a string."
             )
 
         market = market.strip().upper()
 
-        if market not in cls.VENUES:
-
+        if market not in MarketDataClient.VENUES:
             raise MarketDataError(
                 f"Unsupported market: {market}"
             )
 
         return market
 
-    # ========================================================
-    # TIMEFRAME VALIDATION
-    # ========================================================
-
-    @classmethod
-    def normalize_timeframe(cls, timeframe):
-
-        if not isinstance(timeframe, str):
-
-            raise MarketDataError(
-                "Timeframe must be a string."
-            )
-
-        timeframe = timeframe.strip().lower()
-
-        if timeframe not in cls.TIMEFRAMES:
-
-            raise MarketDataError(
-                f"Unsupported timeframe: {timeframe}"
-            )
-
-        return timeframe
-
-    # ========================================================
-    # SYMBOL VALIDATION
-    # ========================================================
-
     @staticmethod
-    def normalize_symbol(symbol):
+    def _validate_symbol(symbol: str) -> str:
 
         if not isinstance(symbol, str):
-
             raise MarketDataError(
                 "Symbol must be a string."
             )
@@ -271,396 +93,378 @@ class MarketDataClient:
         symbol = symbol.strip()
 
         if not symbol:
-
             raise MarketDataError(
                 "Symbol cannot be empty."
             )
 
         if len(symbol) > 40:
-
             raise MarketDataError(
                 "Symbol is too long."
             )
 
-        if any(character.isspace() for character in symbol):
-
-            raise MarketDataError(
-                "Symbol cannot contain whitespace."
-            )
-
         return symbol
 
-    # ========================================================
-    # VENUE RETRIEVAL
-    # ========================================================
+    @staticmethod
+    def _validate_timeframe(timeframe: str) -> int:
 
-    async def get_venues(self):
-
-        response = await self._get(
-            "venues"
-        )
-
-        venues = response.get("venues")
-
-        if not isinstance(venues, list):
-
+        if not isinstance(timeframe, str):
             raise MarketDataError(
-                "Invalid provider venues response."
+                "Timeframe must be a string."
             )
 
-        return venues
+        timeframe = timeframe.strip().lower()
 
-    # ========================================================
-    # SYMBOL RETRIEVAL
-    # ========================================================
+        if timeframe not in MarketDataClient.TIMEFRAMES:
+            raise MarketDataError(
+                f"Unsupported timeframe: {timeframe}"
+            )
+
+        return MarketDataClient.TIMEFRAMES[timeframe]
+
+    @staticmethod
+    def _validate_limit(limit: int) -> int:
+
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise MarketDataError(
+                "Limit must be an integer."
+            )
+
+        if not 1 <= limit <= 5000:
+            raise MarketDataError(
+                "Limit must be between 1 and 5000."
+            )
+
+        return limit
+
+    async def _get(
+        self,
+        endpoint: str,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+
+        self._validate_configuration()
+
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Accept": "application/json",
+            "User-Agent": "SPECTRA-AI/1.0",
+        }
+
+        owns_client = self.http_client is None
+
+        client = self.http_client or httpx.AsyncClient(
+            timeout=self.timeout,
+            follow_redirects=False,
+        )
+
+        try:
+
+            response = await client.get(
+                f"{self.BASE_URL}/{endpoint.lstrip('/')}",
+                headers=headers,
+                params=params,
+            )
+
+            if response.status_code != 200:
+
+                try:
+                    body = response.json()
+
+                except ValueError:
+                    body = response.text[:300]
+
+                raise MarketDataError(
+                    f"OTCharts HTTP {response.status_code}: {body}"
+                )
+
+            try:
+                data = response.json()
+
+            except ValueError as exc:
+                raise MarketDataError(
+                    "OTCharts returned invalid JSON."
+                ) from exc
+
+            if not isinstance(data, dict):
+                raise MarketDataError(
+                    "OTCharts returned an unexpected response."
+                )
+
+            return data
+
+        except httpx.TimeoutException as exc:
+
+            raise MarketDataError(
+                "OTCharts request timed out."
+            ) from exc
+
+        except httpx.HTTPError as exc:
+
+            raise MarketDataError(
+                "Could not connect to OTCharts."
+            ) from exc
+
+        finally:
+
+            if owns_client:
+                await client.aclose()
+
+    async def get_venues(self) -> Dict[str, Any]:
+
+        return await self._get("venues")
 
     async def get_symbols(
         self,
-        market="OTC",
-    ):
+        market: str = "OTC",
+    ) -> Dict[str, Any]:
 
-        market = self.normalize_market(market)
+        market = self._validate_market(market)
 
         venue = self.VENUES[market]
 
-        response = await self._get(
+        result = await self._get(
             "symbols",
             params={
                 "venue": venue,
             },
         )
 
-        symbols = response.get("symbols")
+        symbols = result.get("symbols")
 
         if not isinstance(symbols, list):
-
             raise MarketDataError(
-                "Invalid provider symbols response."
+                "Invalid instrument catalogue."
             )
 
-        return symbols
+        normalized = []
 
-    # ========================================================
-    # NUMERIC VALIDATION
-    # ========================================================
+        for item in symbols:
+
+            if not isinstance(item, dict):
+                continue
+
+            symbol = item.get("symbol")
+
+            if not isinstance(symbol, str):
+                continue
+
+            normalized.append({
+                "symbol": symbol,
+                "name": item.get("name", symbol),
+                "open": item.get("open"),
+                "payout": item.get("payout"),
+            })
+
+        return {
+            "provider": "OTCHARTS",
+            "market": market,
+            "venue": venue,
+            "count": len(normalized),
+            "symbols": normalized,
+        }
+
+    async def get_usage(self) -> Dict[str, Any]:
+
+        return await self._get("usage")
 
     @staticmethod
-    def _finite_number(value, field):
-
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, Real)
-        ):
-
-            raise MarketDataError(
-                f"Invalid numeric candle field: {field}"
-            )
-
-        number = float(value)
-
-        if not math.isfinite(number):
-
-            raise MarketDataError(
-                f"Non-finite candle value: {field}"
-            )
-
-        return number
-
-    # ========================================================
-    # TIMESTAMP VALIDATION
-    # ========================================================
-
-    @staticmethod
-    def _validate_timestamp(value):
-
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, Real)
-        ):
-
-            raise MarketDataError(
-                "Candle timestamp must be numeric."
-            )
-
-        if not math.isfinite(value):
-
-            raise MarketDataError(
-                "Candle timestamp must be finite."
-            )
-
-        timestamp = int(value)
-
-        if timestamp <= 0:
-
-            raise MarketDataError(
-                "Candle timestamp must be positive."
-            )
-
-        # Reject fractional Unix timestamps instead of
-        # silently truncating them.
-        if timestamp != value:
-
-            raise MarketDataError(
-                "Fractional candle timestamps are unsupported."
-            )
-
-        return timestamp
-
-    # ========================================================
-    # CANDLE VALIDATION
-    # ========================================================
-
-    @classmethod
-    def _validate_candle(cls, candle):
+    def _validate_candle(candle: Dict[str, Any]) -> Dict[str, Any]:
 
         if not isinstance(candle, dict):
-
             raise MarketDataError(
-                "Invalid candle format."
+                "Invalid candle received."
             )
 
-        required_fields = (
+        required = [
             "time",
             "open",
             "high",
             "low",
             "close",
-        )
+            "volume",
+        ]
 
-        for field in required_fields:
+        for field in required:
 
             if field not in candle:
-
                 raise MarketDataError(
-                    f"Missing candle field: {field}"
+                    f"Candle is missing {field}."
                 )
 
-        timestamp = cls._validate_timestamp(
-            candle["time"]
-        )
+        try:
 
-        open_price = cls._finite_number(
-            candle["open"],
-            "open",
-        )
+            timestamp = int(candle["time"])
 
-        high_price = cls._finite_number(
-            candle["high"],
-            "high",
-        )
+            prices = {
+                field: float(candle[field])
+                for field in (
+                    "open",
+                    "high",
+                    "low",
+                    "close",
+                )
+            }
 
-        low_price = cls._finite_number(
-            candle["low"],
-            "low",
-        )
+            volume = float(candle["volume"])
 
-        close_price = cls._finite_number(
-            candle["close"],
-            "close",
-        )
+        except (TypeError, ValueError, OverflowError) as exc:
 
-        if min(
-            open_price,
-            high_price,
-            low_price,
-            close_price,
-        ) <= 0:
+            raise MarketDataError(
+                "Candle contains invalid numeric data."
+            ) from exc
 
+        values = list(prices.values()) + [volume]
+
+        if not all(math.isfinite(value) for value in values):
+            raise MarketDataError(
+                "Candle contains non-finite values."
+            )
+
+        if timestamp <= 0:
+            raise MarketDataError(
+                "Invalid candle timestamp."
+            )
+
+        if any(value <= 0 for value in prices.values()):
             raise MarketDataError(
                 "Candle prices must be positive."
             )
 
-        if high_price < low_price:
-
+        if volume < 0:
             raise MarketDataError(
-                "Candle high cannot be below candle low."
+                "Candle volume cannot be negative."
             )
 
-        if high_price < max(
-            open_price,
-            close_price,
+        if prices["high"] < max(
+            prices["open"],
+            prices["close"],
+            prices["low"],
         ):
-
             raise MarketDataError(
-                "Candle high is inconsistent with OHLC prices."
+                "Invalid candle high."
             )
 
-        if low_price > min(
-            open_price,
-            close_price,
+        if prices["low"] > min(
+            prices["open"],
+            prices["close"],
+            prices["high"],
         ):
-
             raise MarketDataError(
-                "Candle low is inconsistent with OHLC prices."
+                "Invalid candle low."
             )
 
         return {
             "time": timestamp,
-            "open": open_price,
-            "high": high_price,
-            "low": low_price,
-            "close": close_price,
+            **prices,
+            "volume": volume,
         }
-
-    # ========================================================
-    # CANDLE GAP DETECTION
-    # ========================================================
 
     @staticmethod
     def _detect_gaps(
-        candles,
-        timeframe_seconds,
-    ):
-        """
-        Count missing candle intervals.
-
-        A gap is reported when adjacent candle timestamps
-        are separated by more than the expected interval.
-        """
+        candles: List[Dict[str, Any]],
+        timeframe_seconds: int,
+    ) -> Dict[str, int]:
 
         if len(candles) < 2:
+            return {
+                "runs": 0,
+                "missingBars": 0,
+            }
 
-            return 0
-
-        gaps = 0
+        runs = 0
+        missing_bars = 0
 
         for index in range(1, len(candles)):
 
-            previous_time = candles[index - 1]["time"]
-
-            current_time = candles[index]["time"]
-
             difference = (
-                current_time - previous_time
+                candles[index]["time"]
+                - candles[index - 1]["time"]
             )
 
             if difference <= 0:
-
                 raise MarketDataError(
                     "Candle timestamps are not strictly increasing."
                 )
 
             if difference % timeframe_seconds != 0:
-
                 raise MarketDataError(
-                    "Candle timestamps are not aligned "
-                    "to the requested timeframe."
+                    "Candle timestamps are not aligned to the timeframe."
                 )
 
-            if difference > timeframe_seconds:
+            missing = (
+                difference // timeframe_seconds
+            ) - 1
 
-                missing = (
-                    difference // timeframe_seconds
-                ) - 1
+            if missing > 0:
+                runs += 1
+                missing_bars += missing
 
-                gaps += missing
-
-        return gaps
-
-    # ========================================================
-    # CANDLE RETRIEVAL
-    # ========================================================
+        return {
+            "runs": runs,
+            "missingBars": missing_bars,
+        }
 
     async def get_candles(
         self,
-        symbol,
-        market="OTC",
-        timeframe="1m",
-        limit=300,
-    ):
+        symbol: str,
+        market: str = "OTC",
+        timeframe: str = "1m",
+        limit: int = 300,
+        before: Optional[int] = None,
+    ) -> Dict[str, Any]:
 
-        # ----------------------------------------------------
-        # VALIDATE REQUEST PARAMETERS
-        # ----------------------------------------------------
+        symbol = self._validate_symbol(symbol)
 
-        symbol = self.normalize_symbol(
-            symbol
-        )
+        market = self._validate_market(market)
 
-        market = self.normalize_market(
-            market
-        )
-
-        timeframe = self.normalize_timeframe(
+        timeframe_seconds = self._validate_timeframe(
             timeframe
         )
 
-        if (
-            isinstance(limit, bool)
-            or not isinstance(limit, int)
-            or not self.MIN_CANDLES <= limit <= self.MAX_CANDLES
-        ):
-
-            raise MarketDataError(
-                f"Candle limit must be between "
-                f"{self.MIN_CANDLES} and {self.MAX_CANDLES}."
-            )
+        limit = self._validate_limit(limit)
 
         venue = self.VENUES[market]
 
-        timeframe_seconds = self.TIMEFRAMES[
-            timeframe
-        ]
+        params = {
+            "venue": venue,
+            "symbol": symbol,
+            "tf": timeframe_seconds,
+            "limit": limit,
+        }
 
-        # ----------------------------------------------------
-        # REQUEST CANDLES
-        # ----------------------------------------------------
+        if before is not None:
+
+            if (
+                isinstance(before, bool)
+                or not isinstance(before, int)
+                or before <= 0
+            ):
+                raise MarketDataError(
+                    "Before must be a positive Unix timestamp."
+                )
+
+            params["before"] = before
 
         response = await self._get(
             "candles",
-            params={
-                "venue": venue,
-                "symbol": symbol,
-                "tf": timeframe_seconds,
-                "limit": limit,
-            },
+            params=params,
         )
 
         raw_candles = response.get("candles")
 
         if not isinstance(raw_candles, list):
-
             raise MarketDataError(
-                "Invalid provider candle response."
+                "OTCharts returned an invalid candle list."
             )
 
-        if not raw_candles:
-
-            raise MarketDataError(
-                f"No candles returned for {symbol}."
-            )
-
-        if len(raw_candles) > limit:
-
-            raise MarketDataError(
-                "Provider returned more candles than requested."
-            )
-
-        # ----------------------------------------------------
-        # VALIDATE EACH CANDLE
-        # ----------------------------------------------------
-
-        candles = []
-
-        for raw_candle in raw_candles:
-
-            candle = self._validate_candle(
-                raw_candle
-            )
-
-            candles.append(candle)
-
-        # ----------------------------------------------------
-        # SORT CANDLES
-        # ----------------------------------------------------
+        candles = [
+            self._validate_candle(candle)
+            for candle in raw_candles
+        ]
 
         candles.sort(
-            key=lambda item: item["time"]
+            key=lambda candle: candle["time"]
         )
-
-        # ----------------------------------------------------
-        # REJECT DUPLICATE TIMESTAMPS
-        # ----------------------------------------------------
 
         timestamps = [
             candle["time"]
@@ -668,75 +472,60 @@ class MarketDataClient:
         ]
 
         if len(timestamps) != len(set(timestamps)):
-
             raise MarketDataError(
                 "Duplicate candle timestamps detected."
             )
 
-        # ----------------------------------------------------
-        # VERIFY CHRONOLOGICAL ORDER
-        # ----------------------------------------------------
-
-        for index in range(1, len(candles)):
-
-            if (
-                candles[index]["time"]
-                <= candles[index - 1]["time"]
-            ):
-
-                raise MarketDataError(
-                    "Candle timestamps are not chronological."
-                )
-
-        # ----------------------------------------------------
-        # DETECT MISSING CANDLES
-        # ----------------------------------------------------
-
-        gaps = self._detect_gaps(
+        calculated_gaps = self._detect_gaps(
             candles,
             timeframe_seconds,
         )
 
-        if gaps:
+        provider_gaps = response.get("gaps", {})
 
-            logger.warning(
-                "%s has %s missing candle intervals.",
-                symbol,
-                gaps,
+        if not isinstance(provider_gaps, dict):
+            raise MarketDataError(
+                "Invalid provider gap information."
             )
 
-        # ----------------------------------------------------
-        # PREPARE RESPONSE
-        # ----------------------------------------------------
+        gaps = {
+            "runs": int(provider_gaps.get(
+                "runs",
+                calculated_gaps["runs"],
+            )),
+            "missingBars": int(provider_gaps.get(
+                "missingBars",
+                calculated_gaps["missingBars"],
+            )),
+        }
 
-        result = {
-            "symbol": symbol,
+        if any(value < 0 for value in gaps.values()):
+            raise MarketDataError(
+                "Invalid provider gap values."
+            )
+
+        if gaps != calculated_gaps:
+            raise MarketDataError(
+                "Provider gap information does not match candle timestamps."
+            )
+
+        return {
+            "status": "SUCCESS",
+            "provider": "OTCHARTS",
+            "symbol": response.get("symbol", symbol),
             "market": market,
+            "venue": venue,
             "timeframe": timeframe,
-
-            "candles": candles,
-
-            "count": len(candles),
-
-            "gaps": gaps,
-
-            "provider": self.PROVIDER,
-
+            "timeframe_seconds": timeframe_seconds,
             "retrieved_at": datetime.now(
                 timezone.utc
             ).isoformat(),
-
-            # Data retrieval does not automatically
-            # authorize a trading signal.
-            "signal_ready": False,
+            "count": len(candles),
+            "candles": candles,
+            "gaps": gaps,
+            "signal_ready": (
+                len(candles) >= 60
+                and gaps["missingBars"] == 0
+            ),
+            "execution": "MANUAL_ONLY",
         }
-
-        logger.info(
-            "Retrieved %s candles for %s (%s). Gaps: %s",
-            len(candles),
-            symbol,
-            market,
-            gaps,
-        )
-
-        return result
