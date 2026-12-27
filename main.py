@@ -18,6 +18,12 @@ from config import config
 from engine.analysis_pipeline import AnalysisPipeline
 from data.market_data import MarketDataError
 
+from data.live_stream import LiveMarketStream
+from data.stream_coordinator import StreamCoordinator
+from data.persistent_stream import PersistentStream
+from database.candle_repository import CandleRepository
+from services.market_data_service import MarketDataService
+
 
 # ============================================================
 # LOGGING
@@ -411,6 +417,110 @@ async def post_init(application: Application):
         bot_info.username,
     )
 
+    try:
+
+        # ----------------------------------------------------
+        # DATABASE
+        # ----------------------------------------------------
+
+        repository = CandleRepository()
+
+        # ----------------------------------------------------
+        # LIVE MARKET STREAM
+        # ----------------------------------------------------
+
+        live_stream = LiveMarketStream()
+
+        # ----------------------------------------------------
+        # STREAM COORDINATOR
+        # ----------------------------------------------------
+
+        coordinator = StreamCoordinator(
+            stream=live_stream,
+            market=DEFAULT_MARKET,
+            timeframe=DEFAULT_TIMEFRAME,
+        )
+
+        # ----------------------------------------------------
+        # PERSISTENT STREAM
+        # ----------------------------------------------------
+
+        persistent_stream = PersistentStream(
+            coordinator=coordinator,
+            repository=repository,
+        )
+
+        # ----------------------------------------------------
+        # MARKET DATA SERVICE
+        # ----------------------------------------------------
+
+        market_data_service = MarketDataService(
+            persistent_stream=persistent_stream,
+        )
+
+        application.bot_data[
+            "market_data_service"
+        ] = market_data_service
+
+        # ----------------------------------------------------
+        # START BACKGROUND STREAM
+        # ----------------------------------------------------
+
+        status = await market_data_service.start()
+
+        logger.info(
+            "Market data service initialized: %s",
+            status,
+        )
+
+        logger.info(
+            "Configured market symbols: %s",
+            status["stream"].get("symbols"),
+        )
+
+    except Exception:
+
+        logger.exception(
+            "Unable to initialize live market data service."
+        )
+
+        application.bot_data[
+            "market_data_service"
+        ] = None
+
+
+# ============================================================
+# BOT SHUTDOWN
+# ============================================================
+
+async def post_shutdown(application: Application):
+
+    market_data_service = application.bot_data.get(
+        "market_data_service"
+    )
+
+    if market_data_service is None:
+        logger.info(
+            "No market data service requires shutdown."
+        )
+        return
+
+    try:
+
+        await market_data_service.stop()
+
+        market_data_service.close()
+
+        logger.info(
+            "Market data service shut down successfully."
+        )
+
+    except Exception:
+
+        logger.exception(
+            "Error while shutting down market data service."
+        )
+
 
 # ============================================================
 # APPLICATION
@@ -428,6 +538,7 @@ def run():
         Application.builder()
         .token(config.TELEGRAM_BOT_TOKEN)
         .post_init(post_init)
+        .post_shutdown(post_shutdown)
         .build()
     )
 
