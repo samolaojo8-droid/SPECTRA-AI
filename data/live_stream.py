@@ -1,8 +1,10 @@
 import json
 import logging
+import math
 import os
 
 from typing import Any, AsyncIterator, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -16,7 +18,10 @@ class LiveStreamError(Exception):
 
 class LiveMarketStream:
 
-    BASE_URL = "https://otcharts.com/v1/stream"
+    DEFAULT_STREAM_URL = os.getenv(
+        "SPECTRA_STREAM_URL",
+        "https://otcharts.com/v1/stream",
+    )
 
     VENUES = {
         "OTC": "otc",
@@ -25,39 +30,67 @@ class LiveMarketStream:
 
     def __init__(
         self,
+        stream_url: Optional[str] = None,
         api_key: Optional[str] = None,
         timeout: float = 30.0,
         http_client: Optional[httpx.AsyncClient] = None,
     ):
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("Timeout must be a positive finite number.")
+
+        self.stream_url = (
+            stream_url
+            if stream_url is not None
+            else self.DEFAULT_STREAM_URL
+        )
+
+        if self.stream_url:
+            parsed = urlparse(self.stream_url)
+
+            if (
+                parsed.scheme not in ("http", "https")
+                or not parsed.netloc
+            ):
+                raise ValueError("Invalid stream URL.")
+
         self.api_key = (
             api_key
-            or os.getenv("OTCHARTS_API_KEY", "")
+            if api_key is not None
+            else os.getenv("OTCHARTS_API_KEY", "")
         ).strip()
 
-        self.timeout = timeout
+        self.timeout = float(timeout)
         self.http_client = http_client
 
         self.connected = False
         self.subscribed_symbols = []
         self.market = None
 
-    def _validate_configuration(self):
+    @staticmethod
+    def _normalize_market(market: str) -> str:
 
-        if not self.api_key:
-            raise LiveStreamError(
-                "OTCHARTS_API_KEY is not configured."
+        if not isinstance(market, str):
+            raise ValueError("Invalid market.")
+
+        normalized = market.strip().upper()
+
+        if normalized not in LiveMarketStream.VENUES:
+            raise ValueError(
+                f"Unsupported market: {market}"
             )
 
-        if self.timeout <= 0:
-            raise LiveStreamError(
-                "Timeout must be positive."
-            )
+        return normalized
 
     @staticmethod
-    def _validate_symbols(symbols: List[str]) -> List[str]:
+    def _normalize_symbols(symbols: List[str]) -> List[str]:
 
         if not isinstance(symbols, list) or not symbols:
-            raise LiveStreamError(
+            raise ValueError(
                 "At least one symbol is required."
             )
 
@@ -66,19 +99,19 @@ class LiveMarketStream:
         for symbol in symbols:
 
             if not isinstance(symbol, str):
-                raise LiveStreamError(
+                raise ValueError(
                     "Every symbol must be a string."
                 )
 
-            symbol = symbol.strip()
+            symbol = symbol.strip().upper()
 
             if not symbol:
-                raise LiveStreamError(
+                raise ValueError(
                     "Symbols cannot be empty."
                 )
 
             if "," in symbol:
-                raise LiveStreamError(
+                raise ValueError(
                     "Pass symbols as separate list items."
                 )
 
@@ -88,25 +121,12 @@ class LiveMarketStream:
         return normalized
 
     @staticmethod
-    def _validate_timestamp(value: Any) -> int:
-
-        try:
-            timestamp = int(value)
-
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise LiveStreamError(
-                "Invalid tick timestamp."
-            ) from exc
-
-        if timestamp <= 0:
-            raise LiveStreamError(
-                "Tick timestamp must be positive."
-            )
-
-        return timestamp
-
-    @staticmethod
     def _validate_price(value: Any) -> float:
+
+        if isinstance(value, bool):
+            raise LiveStreamError(
+                "Invalid tick price."
+            )
 
         try:
             price = float(value)
@@ -116,91 +136,155 @@ class LiveMarketStream:
                 "Invalid tick price."
             ) from exc
 
-        if price <= 0 or price != price:
+        if not math.isfinite(price) or price <= 0:
             raise LiveStreamError(
                 "Tick price must be positive and finite."
             )
 
-        if price == float("inf") or price == float("-inf"):
+        return price
+
+    @staticmethod
+    def _validate_timestamp(value: Any) -> int:
+
+        if isinstance(value, bool) or not isinstance(value, int):
             raise LiveStreamError(
-                "Tick price must be finite."
+                "Invalid tick timestamp."
             )
 
-        return price
+        if value <= 0:
+            raise LiveStreamError(
+                "Tick timestamp must be positive."
+            )
+
+        return value
 
     def _normalize_event(
         self,
-        event_type: str,
+        event_name: str,
         payload: Dict[str, Any],
-        market: str,
+        requested_market: str,
+        allowed_symbols: set,
     ) -> Dict[str, Any]:
 
         if not isinstance(payload, dict):
             raise LiveStreamError(
-                "Invalid streaming event payload."
+                "Provider event must contain a JSON object."
             )
 
-        event_type = event_type.strip().lower()
+        if not isinstance(event_name, str):
+            event_name = "message"
 
-        if event_type == "tick":
+        event_name = event_name.strip().lower() or "message"
 
-            symbol = payload.get("symbol")
+        if event_name == "message":
+            if (
+                "symbol" in payload
+                or "asset" in payload
+            ):
+                event_name = "tick"
 
-            if not isinstance(symbol, str) or not symbol.strip():
-                raise LiveStreamError(
-                    "Tick event has no valid symbol."
-                )
+        if event_name != "tick":
 
             return {
-                "type": "tick",
-                "symbol": symbol.strip(),
-                "price": self._validate_price(
-                    payload.get("price")
-                ),
-                "time": self._validate_timestamp(
-                    payload.get("time")
-                ),
-                "market": market,
-                "volume": payload.get("volume", 0),
+                "event": event_name,
+                "market": requested_market,
+                "raw": payload,
             }
 
+        symbol = payload.get(
+            "symbol",
+            payload.get("asset"),
+        )
+
+        if not isinstance(symbol, str) or not symbol.strip():
+            raise LiveStreamError(
+                "Tick event has no valid symbol."
+            )
+
+        symbol = symbol.strip().upper()
+
+        if symbol not in allowed_symbols:
+            raise LiveStreamError(
+                f"Unexpected symbol: {symbol}"
+            )
+
+        incoming_market = payload.get("market")
+
+        if incoming_market is not None:
+
+            try:
+                incoming_market = self._normalize_market(
+                    incoming_market
+                )
+
+            except ValueError as exc:
+                raise LiveStreamError(
+                    "Incoming market does not match the requested market."
+                ) from exc
+
+            if incoming_market != requested_market:
+                raise LiveStreamError(
+                    "Incoming market does not match the requested market."
+                )
+
+        timestamp = payload.get(
+            "time",
+            payload.get("timestamp"),
+        )
+
         return {
-            "type": event_type,
-            "market": market,
-            "data": payload,
+            "event": "tick",
+            "symbol": symbol,
+            "market": requested_market,
+            "price": self._validate_price(
+                payload.get("price")
+            ),
+            "time": self._validate_timestamp(
+                timestamp
+            ),
         }
 
     async def connect(
         self,
         symbols: List[str],
-        market: str = "OTC",
+        market: str = "NORMAL",
         params: Optional[Dict[str, Any]] = None,
     ) -> AsyncIterator[Dict[str, Any]]:
 
-        self._validate_configuration()
-
-        normalized_symbols = self._validate_symbols(
-            symbols
-        )
-
-        market = market.strip().upper()
-
-        if market not in self.VENUES:
+        if not self.stream_url:
             raise LiveStreamError(
-                f"Unsupported market: {market}"
+                "SPECTRA_STREAM_URL is not configured."
             )
 
-        venue = self.VENUES[market]
+        try:
+            normalized_market = self._normalize_market(
+                market
+            )
+
+            normalized_symbols = self._normalize_symbols(
+                symbols
+            )
+
+        except ValueError as exc:
+            raise LiveStreamError(str(exc)) from exc
+
+        if not self.api_key:
+            raise LiveStreamError(
+                "OTCHARTS_API_KEY is not configured."
+            )
+
+        if params is not None and not isinstance(params, dict):
+            raise LiveStreamError(
+                "Custom query parameters must be a dictionary."
+            )
 
         query_params = {
-            "venue": venue,
-            "symbol": ",".join(normalized_symbols),
+            "symbols": ",".join(normalized_symbols),
+            "market": normalized_market,
         }
 
         if params:
-            raise LiveStreamError(
-                "Custom query parameters are not supported."
-            )
+            query_params.update(params)
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
@@ -208,27 +292,30 @@ class LiveMarketStream:
             "Cache-Control": "no-cache",
         }
 
-        self.market = market
-        self.subscribed_symbols = normalized_symbols
+        self.market = normalized_market
+        self.subscribed_symbols = normalized_symbols.copy()
 
         owns_client = self.http_client is None
 
-        client = self.http_client or httpx.AsyncClient(
-            timeout=httpx.Timeout(
-                self.timeout,
-                connect=15.0,
-                read=None,
-                write=15.0,
-                pool=15.0,
-            ),
-            follow_redirects=False,
-        )
+        client = self.http_client
+
+        if client is None:
+            client = httpx.AsyncClient(
+                timeout=httpx.Timeout(
+                    self.timeout,
+                    connect=15.0,
+                    read=None,
+                    write=15.0,
+                    pool=15.0,
+                ),
+                follow_redirects=False,
+            )
 
         try:
 
             async with client.stream(
                 "GET",
-                self.BASE_URL,
+                self.stream_url,
                 params=query_params,
                 headers=headers,
             ) as response:
@@ -238,24 +325,25 @@ class LiveMarketStream:
                     body = await response.aread()
 
                     raise LiveStreamError(
-                        f"OTCharts stream returned HTTP "
+                        f"Stream returned HTTP "
                         f"{response.status_code}: "
                         f"{body[:300].decode(errors='replace')}"
                     )
 
                 content_type = response.headers.get(
-                    "content-type", ""
+                    "content-type",
+                    "",
                 ).lower()
 
                 if "text/event-stream" not in content_type:
                     raise LiveStreamError(
-                        "Provider did not return an SSE stream."
+                        "Provider did not return an SSE response."
                     )
 
-                event_type = "message"
-                data_lines = []
-
                 self.connected = True
+
+                event_name = "message"
+                data_lines = []
 
                 async for line in response.aiter_lines():
 
@@ -273,25 +361,23 @@ class LiveMarketStream:
                                     "Provider sent invalid JSON."
                                 ) from exc
 
+                            if not isinstance(payload, dict):
+                                raise LiveStreamError(
+                                    "Provider must send a JSON object."
+                                )
+
                             event = self._normalize_event(
-                                event_type,
-                                payload,
-                                market,
+                                event_name=event_name,
+                                payload=payload,
+                                requested_market=normalized_market,
+                                allowed_symbols=set(
+                                    normalized_symbols
+                                ),
                             )
-
-                            if event["type"] == "connected":
-
-                                actual_symbols = (
-                                    payload.get("symbols", [])
-                                )
-
-                                self.subscribed_symbols = (
-                                    actual_symbols
-                                )
 
                             yield event
 
-                        event_type = "message"
+                        event_name = "message"
                         data_lines = []
 
                         continue
@@ -300,7 +386,7 @@ class LiveMarketStream:
                         continue
 
                     if line.startswith("event:"):
-                        event_type = line[6:].strip()
+                        event_name = line[6:].strip()
                         continue
 
                     if line.startswith("data:"):
@@ -308,6 +394,8 @@ class LiveMarketStream:
                             line[5:].strip()
                         )
 
+                # Process a final event even when the stream
+                # closes without a trailing blank line.
                 if data_lines:
 
                     try:
@@ -317,23 +405,39 @@ class LiveMarketStream:
 
                     except json.JSONDecodeError as exc:
                         raise LiveStreamError(
-                            "Provider sent invalid final JSON."
+                            "Provider sent invalid JSON."
                         ) from exc
 
-                    yield self._normalize_event(
-                        event_type,
-                        payload,
-                        market,
+                    if not isinstance(payload, dict):
+                        raise LiveStreamError(
+                            "Provider must send a JSON object."
+                        )
+
+                    event = self._normalize_event(
+                        event_name=event_name,
+                        payload=payload,
+                        requested_market=normalized_market,
+                        allowed_symbols=set(
+                            normalized_symbols
+                        ),
                     )
+
+                    yield event
+
+        except httpx.HTTPStatusError as exc:
+
+            raise LiveStreamError(
+                f"HTTP {exc.response.status_code}"
+            ) from exc
 
         except httpx.HTTPError as exc:
 
             logger.exception(
-                "OTCharts streaming connection failed."
+                "Live stream connection failed."
             )
 
             raise LiveStreamError(
-                "Could not maintain OTCharts connection."
+                "Unable to connect to the live stream."
             ) from exc
 
         finally:
