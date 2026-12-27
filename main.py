@@ -15,172 +15,138 @@ from telegram.ext import (
 )
 
 from config import config
-from engine.analysis_pipeline import AnalysisPipeline
+from engine.asset_selector import AssetSelector
 from data.market_data import MarketDataError
 
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
+APP_NAME = config.APP_NAME
+
+DEFAULT_MARKET = os.getenv(
+    "DEFAULT_MARKET",
+    "NORMAL",
+).upper()
+
+DEFAULT_TIMEFRAME = config.DEFAULT_TIMEFRAME
+DEFAULT_EXPIRATION = config.DEFAULT_EXPIRATION
+
+MAX_ASSETS_TO_SCAN = 10
+CANDLE_LIMIT = 300
+
+CURRENT_MARKET = DEFAULT_MARKET
+
+
+# ============================================================
+# LOGGING
+# ============================================================
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
 )
 
-logger = logging.getLogger("SPECTRA-AI")
+logger = logging.getLogger("SPECTRA.MAIN")
 
 
-# Analysis defaults can be changed through environment variables.
-DEFAULT_SYMBOL = os.getenv("DEFAULT_SYMBOL", "EURUSD")
-DEFAULT_MARKET = os.getenv("DEFAULT_MARKET", "NORMAL")
-DEFAULT_TIMEFRAME = config.DEFAULT_TIMEFRAME
-DEFAULT_EXPIRATION = config.DEFAULT_EXPIRATION
+# ============================================================
+# WELCOME MESSAGE
+# ============================================================
+
+WELCOME_MESSAGE = (
+    "Welcome to SPECTRA-AI.\n\n"
+    "Your automated market analysis assistant.\n\n"
+    "SPECTRA-AI scans available assets, evaluates "
+    "market conditions, and identifies potential "
+    "BUY, SELL, or WAIT opportunities.\n\n"
+    "All signals are research-based. "
+    "Trade execution is manual only.\n\n"
+    "Select an option below to continue."
+)
 
 
-WELCOME_MESSAGE = """
-🟣 SPECTRA AI
+# ============================================================
+# MARKET VALIDATION
+# ============================================================
 
-Binary Market Intelligence System
+def is_market_enabled(market: str) -> bool:
+    """
+    Check whether a market is enabled in configuration.
+    """
 
-Welcome to SPECTRA.
+    market = market.upper()
 
-Your personal market analysis assistant.
+    if market == "NORMAL":
+        return config.NORMAL_MARKET_ENABLED
 
-Select an option below to continue.
-"""
+    if market == "OTC":
+        return config.OTC_MARKET_ENABLED
 
+    return False
+
+
+# ============================================================
+# TELEGRAM KEYBOARDS
+# ============================================================
 
 def main_menu():
+    """
+    Main Telegram menu.
+    """
 
     keyboard = [
         [
             InlineKeyboardButton(
-                "🚀 START ANALYSIS",
+                "Analyze Market",
                 callback_data="analyze",
-            )
+            ),
         ],
         [
             InlineKeyboardButton(
-                "📊 MARKET OVERVIEW",
+                "Select Market",
                 callback_data="market",
             ),
+        ],
+        [
             InlineKeyboardButton(
-                "📈 SIGNAL HISTORY",
+                "Signal History",
                 callback_data="history",
             ),
         ],
         [
             InlineKeyboardButton(
-                "⚙️ SETTINGS",
+                "Settings",
                 callback_data="settings",
-            )
+            ),
         ],
     ]
 
     return InlineKeyboardMarkup(keyboard)
 
 
-async def start(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+def market_menu():
+    """
+    Market selection keyboard.
+    """
 
-    await update.message.reply_text(
-        WELCOME_MESSAGE,
-        reply_markup=main_menu(),
-    )
+    keyboard = []
 
+    if config.NORMAL_MARKET_ENABLED:
+        keyboard.append([
+            InlineKeyboardButton(
+                "Normal Market",
+                callback_data="market_normal",
+            ),
+        ])
 
-async def help_command(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
+    if config.OTC_MARKET_ENABLED:
+        keyboard.append([
+            InlineKeyboardButton(
+                "OTC Market",
+                callback_data="market_otc",
+            ),
+        ])
 
-    await update.message.reply_text(
-        """
-SPECTRA AI — HELP
-
-/start - Open the main menu
-/help - Display help information
-
-START ANALYSIS:
-Requests market data and evaluates
-the configured trading strategy.
-
-Signals are research outputs only.
-No automated trades are executed.
-"""
-    )
-
-
-async def run_analysis(query):
-
-    pipeline = AnalysisPipeline()
-
-    return await pipeline.analyze(
-        symbol=DEFAULT_SYMBOL,
-        market=DEFAULT_MARKET,
-        timeframe=DEFAULT_TIMEFRAME,
-        limit=300,
-    )
-
-
-def format_analysis(result):
-
-    if result["status"] == "REJECTED":
-
-        return f"""
-🚫 SPECTRA ANALYSIS REJECTED
-
-Asset: {result.get("symbol")}
-Market: {result.get("market")}
-
-Signal: NO TRADE
-
-Reason:
-{result.get("reason")}
-
-No signal was issued because
-market data failed validation.
-"""
-
-    indicators = result.get("indicators", {})
-    strategy = result.get("strategy", {})
-
-    reasons = strategy.get("reasons", [])
-
-    reasons_text = (
-        "\n".join(f"• {reason}" for reason in reasons)
-        if reasons
-        else "No qualifying reasons available."
-    )
-
-    signal = result["signal"]
-
-    if signal == "BUY":
-        signal_display = "🟢 BUY"
-    elif signal == "SELL":
-        signal_display = "🔴 SELL"
-    else:
-        signal_display = "🟡 WAIT"
-
-    return f"""
-🟣 SPECTRA AI ANALYSIS
-
-Asset: {result["symbol"]}
-Market: {result["market"]}
-
-Timeframe: {result["timeframe"]}
-Expiration reference: {DEFAULT_EXPIRATION}
-
-━━━━━━━━━━━━━━━━━━
-
-SIGNAL: {signal_display}
-
-Confidence score: {result["score"]}/100
-
-Qualification: {
-    "QUALIFIED" if result["qualified"]
-    else "NOT QUALIFIED"
-}
-
-━━━━━━━━━━━━━━━━━━
-
-TECHN
+    keyboard
