@@ -1,0 +1,186 @@
+import logging
+
+from typing import Any, AsyncIterator, Dict, Optional
+
+from data.stream_coordinator import StreamCoordinator
+from database.candle_repository import (
+    CandleRepository,
+    RepositoryError,
+)
+
+
+logger = logging.getLogger("SPECTRA.PERSISTENT_STREAM")
+
+
+class PersistentStreamError(Exception):
+    """Raised when candle streaming or persistence fails."""
+
+
+class PersistentStream:
+
+    def __init__(
+        self,
+        coordinator: StreamCoordinator,
+        repository: Optional[CandleRepository] = None,
+    ):
+        if coordinator is None:
+            raise PersistentStreamError(
+                "A stream coordinator is required."
+            )
+
+        self.coordinator = coordinator
+        self.repository = repository or CandleRepository()
+
+        self.running = False
+        self.candles_received = 0
+        self.candles_saved = 0
+        self.duplicates = 0
+        self.persistence_errors = 0
+
+    def _prepare_candle(
+        self,
+        candle: Dict[str, Any],
+    ) -> Dict[str, Any]:
+
+        if not isinstance(candle, dict):
+            raise PersistentStreamError(
+                "Stream returned an invalid candle."
+            )
+
+        prepared = dict(candle)
+
+        prepared.setdefault(
+            "market",
+            self.coordinator.market,
+        )
+
+        prepared.setdefault(
+            "timeframe",
+            self.coordinator.timeframe,
+        )
+
+        required_fields = {
+            "symbol",
+            "market",
+            "timeframe",
+            "time",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "complete",
+        }
+
+        missing = required_fields.difference(prepared)
+
+        if missing:
+            raise PersistentStreamError(
+                f"Candle is missing fields: {sorted(missing)}"
+            )
+
+        return prepared
+
+    async def run(self) -> AsyncIterator[Dict[str, Any]]:
+
+        if self.running:
+            raise PersistentStreamError(
+                "Persistent stream is already running."
+            )
+
+        self.running = True
+
+        logger.info(
+            "Starting persistent candle stream."
+        )
+
+        try:
+            async for candle in self.coordinator.run():
+
+                self.candles_received += 1
+
+                prepared = self._prepare_candle(candle)
+
+                try:
+                    result = self.repository.save_candle(
+                        prepared
+                    )
+
+                except RepositoryError as exc:
+                    self.persistence_errors += 1
+
+                    logger.exception(
+                        "Failed to persist candle."
+                    )
+
+                    raise PersistentStreamError(
+                        "Candle persistence failed."
+                    ) from exc
+
+                status = result.get("status")
+
+                if status == "SUCCESS":
+                    self.candles_saved += 1
+
+                elif status == "DUPLICATE":
+                    self.duplicates += 1
+
+                else:
+                    self.persistence_errors += 1
+
+                    raise PersistentStreamError(
+                        f"Unexpected repository status: {status}"
+                    )
+
+                logger.debug(
+                    "Candle processed: %s %s %s",
+                    prepared["symbol"],
+                    prepared["market"],
+                    prepared["timeframe"],
+                )
+
+                yield prepared
+
+        except PersistentStreamError:
+            raise
+
+        except Exception as exc:
+            logger.exception(
+                "Persistent stream stopped unexpectedly."
+            )
+
+            raise PersistentStreamError(
+                "Persistent stream encountered an unexpected error."
+            ) from exc
+
+        finally:
+            self.running = False
+
+            logger.info(
+                "Persistent stream stopped. "
+                "Received=%s Saved=%s Duplicates=%s Errors=%s",
+                self.candles_received,
+                self.candles_saved,
+                self.duplicates,
+                self.persistence_errors,
+            )
+
+    def get_status(self) -> Dict[str, Any]:
+
+        return {
+            "running": self.running,
+            "candles_received": self.candles_received,
+            "candles_saved": self.candles_saved,
+            "duplicates": self.duplicates,
+            "persistence_errors": self.persistence_errors,
+            "market": self.coordinator.market,
+            "timeframe": self.coordinator.timeframe,
+        }
+
+    def close(self) -> None:
+
+        self.repository.close()
+
+        logger.info(
+            "Persistent stream repository closed."
+        )
