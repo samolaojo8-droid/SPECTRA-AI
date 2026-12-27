@@ -1,4 +1,5 @@
 import logging
+import os
 
 from telegram import (
     Update,
@@ -14,6 +15,8 @@ from telegram.ext import (
 )
 
 from config import config
+from engine.analysis_pipeline import AnalysisPipeline
+from data.market_data import MarketDataError
 
 
 logging.basicConfig(
@@ -22,6 +25,13 @@ logging.basicConfig(
 )
 
 logger = logging.getLogger("SPECTRA-AI")
+
+
+# Analysis defaults can be changed through environment variables.
+DEFAULT_SYMBOL = os.getenv("DEFAULT_SYMBOL", "EURUSD")
+DEFAULT_MARKET = os.getenv("DEFAULT_MARKET", "NORMAL")
+DEFAULT_TIMEFRAME = config.DEFAULT_TIMEFRAME
+DEFAULT_EXPIRATION = config.DEFAULT_EXPIRATION
 
 
 WELCOME_MESSAGE = """
@@ -38,6 +48,7 @@ Select an option below to continue.
 
 
 def main_menu():
+
     keyboard = [
         [
             InlineKeyboardButton(
@@ -70,6 +81,7 @@ async def start(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
+
     await update.message.reply_text(
         WELCOME_MESSAGE,
         reply_markup=main_menu(),
@@ -80,6 +92,7 @@ async def help_command(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ):
+
     await update.message.reply_text(
         """
 SPECTRA AI — HELP
@@ -87,113 +100,87 @@ SPECTRA AI — HELP
 /start - Open the main menu
 /help - Display help information
 
-SPECTRA provides market analysis
-and binary trading research.
+START ANALYSIS:
+Requests market data and evaluates
+the configured trading strategy.
 
+Signals are research outputs only.
 No automated trades are executed.
 """
     )
 
 
-async def button_handler(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-):
-    query = update.callback_query
+async def run_analysis(query):
 
-    await query.answer()
+    pipeline = AnalysisPipeline()
 
-    if query.data == "analyze":
-        message = """
-🔍 SPECTRA MARKET ANALYSIS
+    return await pipeline.analyze(
+        symbol=DEFAULT_SYMBOL,
+        market=DEFAULT_MARKET,
+        timeframe=DEFAULT_TIMEFRAME,
+        limit=300,
+    )
 
-Analysis engine is being initialized.
 
-Market data connections and strategy
-validation are the next development components.
+def format_analysis(result):
 
-No trading signal will be issued until
-reliable market data is available.
+    if result["status"] == "REJECTED":
+
+        return f"""
+🚫 SPECTRA ANALYSIS REJECTED
+
+Asset: {result.get("symbol")}
+Market: {result.get("market")}
+
+Signal: NO TRADE
+
+Reason:
+{result.get("reason")}
+
+No signal was issued because
+market data failed validation.
 """
 
-    elif query.data == "market":
-        message = """
-📊 MARKET OVERVIEW
+    indicators = result.get("indicators", {})
+    strategy = result.get("strategy", {})
 
-Normal markets: Under development
-OTC markets: Under development
+    reasons = strategy.get("reasons", [])
 
-Data validation is required before
-market information can be displayed.
-"""
+    reasons_text = (
+        "\n".join(f"• {reason}" for reason in reasons)
+        if reasons
+        else "No qualifying reasons available."
+    )
 
-    elif query.data == "history":
-        message = """
-📈 SIGNAL HISTORY
+    signal = result["signal"]
 
-No validated signals recorded yet.
-"""
-
-    elif query.data == "settings":
-        message = """
-⚙️ SPECTRA SETTINGS
-
-Default timeframe: 1 minute
-Default expiration: 1 minute
-
-Signal execution: Manual
-Market analysis: Under development
-"""
-
+    if signal == "BUY":
+        signal_display = "🟢 BUY"
+    elif signal == "SELL":
+        signal_display = "🔴 SELL"
     else:
-        message = "Unknown command."
+        signal_display = "🟡 WAIT"
 
-    await query.message.reply_text(
-        message,
-        reply_markup=main_menu(),
-    )
+    return f"""
+🟣 SPECTRA AI ANALYSIS
 
+Asset: {result["symbol"]}
+Market: {result["market"]}
 
-async def post_init(application: Application):
-    bot_info = await application.bot.get_me()
+Timeframe: {result["timeframe"]}
+Expiration reference: {DEFAULT_EXPIRATION}
 
-    logger.info(
-        "SPECTRA AI started successfully: @%s",
-        bot_info.username,
-    )
+━━━━━━━━━━━━━━━━━━
 
+SIGNAL: {signal_display}
 
-def run():
-    if not config.TELEGRAM_BOT_TOKEN:
-        raise RuntimeError(
-            "TELEGRAM_BOT_TOKEN is missing."
-        )
+Confidence score: {result["score"]}/100
 
-    application = (
-        Application.builder()
-        .token(config.TELEGRAM_BOT_TOKEN)
-        .post_init(post_init)
-        .build()
-    )
+Qualification: {
+    "QUALIFIED" if result["qualified"]
+    else "NOT QUALIFIED"
+}
 
-    application.add_handler(
-        CommandHandler("start", start)
-    )
+━━━━━━━━━━━━━━━━━━
 
-    application.add_handler(
-        CommandHandler("help", help_command)
-    )
-
-    application.add_handler(
-        CallbackQueryHandler(button_handler)
-    )
-
-    logger.info("Starting SPECTRA AI...")
-
-    application.run_polling(
-        allowed_updates=Update.ALL_TYPES
-    )
-
-
-if __name__ == "__main__":
-    run()
+TECHN
