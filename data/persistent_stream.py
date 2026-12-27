@@ -5,7 +5,6 @@ from typing import Any, AsyncIterator, Dict, Optional
 from data.stream_coordinator import StreamCoordinator
 from database.candle_repository import (
     CandleRepository,
-    RepositoryError,
 )
 
 
@@ -29,7 +28,11 @@ class PersistentStream:
             )
 
         self.coordinator = coordinator
-        self.repository = repository or CandleRepository()
+        self.repository = (
+            repository
+            if repository is not None
+            else CandleRepository()
+        )
 
         self.running = False
         self.candles_received = 0
@@ -106,7 +109,7 @@ class PersistentStream:
                         prepared
                     )
 
-                except RepositoryError as exc:
+                except Exception as exc:
                     self.persistence_errors += 1
 
                     logger.exception(
@@ -117,7 +120,11 @@ class PersistentStream:
                         "Candle persistence failed."
                     ) from exc
 
-                status = result.get("status")
+                status = (
+                    result.get("status")
+                    if isinstance(result, dict)
+                    else None
+                )
 
                 if status == "SUCCESS":
                     self.candles_saved += 1
