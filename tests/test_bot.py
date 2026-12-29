@@ -183,9 +183,12 @@ def test_post_init_logs_bot_information():
                     username="spectra_test_bot"
                 )
             )
-        )
+        ),
+        bot_data={},
     )
 
     run_async(main.post_init(application))
 
     application.bot.get_me.assert_awaited_once()
+
+    assert "market_data_service" in application.bot_data
