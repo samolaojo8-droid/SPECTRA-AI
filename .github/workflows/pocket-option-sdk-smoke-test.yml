@@ -1,0 +1,67 @@
+name: Pocket Option SDK Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk-smoke-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout SPECTRA-AI
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Pocket Option SDK
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://github.com/lordralinc/pocket_option.git"
+
+      - name: Verify SDK and market-data interfaces
+        run: |
+          python - <<'PY'
+          import importlib.metadata
+          import inspect
+
+          from pocket_option import PocketOptionClient
+          from pocket_option.constants import Regions
+          from pocket_option.contrib.default_init import default_init
+          from pocket_option.models import Asset, AuthorizationData, UpdateCloseValueItem
+
+          print("PACKAGE VERSION:", importlib.metadata.version("pocket-option"))
+          print("CLIENT IMPORT: OK")
+          print("REGIONS IMPORT: OK")
+          print("AUTH MODEL IMPORT: OK")
+          print("PRICE UPDATE MODEL IMPORT: OK")
+          print("DEFAULT INITIALIZER IMPORT: OK")
+
+          print("AVAILABLE REGIONS:", [
+              name for name in dir(Regions) if name.isupper()
+          ])
+
+          asset_names = [
+              name for name in dir(Asset)
+              if not name.startswith("_")
+          ]
+
+          print("ASSET ENUM SAMPLE:", asset_names[:30])
+          print("EURUSD AVAILABLE:", "EURUSD" in asset_names)
+          print("EURUSD_OTC AVAILABLE:", "EURUSD_otc" in asset_names)
+
+          print("CONNECT SIGNATURE:",
+                inspect.signature(PocketOptionClient.connect))
+          print("DISCONNECT SIGNATURE:",
+                inspect.signature(PocketOptionClient.disconnect))
+          print("INITIALIZER SIGNATURE:",
+                inspect.signature(default_init))
+
+          print("RESULT: SDK smoke test passed.")
+          PY
