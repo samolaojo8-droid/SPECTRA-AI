@@ -16,6 +16,7 @@ from telegram.ext import (
 
 from config import config
 from engine.analysis_pipeline import AnalysisPipeline
+from data.market_data import MarketDataError
 
 from data.live_stream import LiveMarketStream
 from data.stream_coordinator import StreamCoordinator
@@ -64,8 +65,6 @@ OTC_DISPLAY_SYMBOL = os.getenv(
     "EURUSD-OTC",
 ).strip().upper()
 
-# Provisional provider identifier.
-# This has not been verified against live OTCharts streaming.
 OTC_PROVIDER_SYMBOL = os.getenv(
     "OTC_PROVIDER_SYMBOL",
     "EURUSD_OTC",
@@ -173,7 +172,7 @@ No automated trades are executed.
 # ANALYSIS ENGINE
 # ============================================================
 
-async def run_analysis(query=None):
+async def run_analysis():
 
     pipeline = AnalysisPipeline()
 
@@ -204,6 +203,8 @@ Signal: NO TRADE
 Reason:
 {result.get("reason")}
 
+Candles analyzed: {result.get("candles_analyzed", 0)}
+
 No signal was issued because
 market data failed validation.
 """
@@ -233,6 +234,12 @@ market data failed validation.
     else:
         signal_display = "🟡 WAIT"
 
+    qualification = (
+        "QUALIFIED"
+        if result.get("qualified")
+        else "NOT QUALIFIED"
+    )
+
     return f"""
 🟣 SPECTRA AI ANALYSIS
 
@@ -248,10 +255,7 @@ SIGNAL: {signal_display}
 
 Confidence score: {result.get("score", 0)}/100
 
-Qualification: {
-    "QUALIFIED" if result.get("qualified")
-    else "NOT QUALIFIED"
-}
+Qualification: {qualification}
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -295,32 +299,95 @@ async def button_handler(
     await query.answer()
 
     # --------------------------------------------------------
-    # ANALYZE
+    # ANALYZE — REAL PIPELINE CONNECTION
     # --------------------------------------------------------
 
     if query.data == "analyze":
 
-        message = f"""
-🔍 MARKET ANALYSIS
-
-SPECTRA AI is preparing to evaluate
-the configured market.
+        processing_message = await query.message.reply_text(
+            f"""
+🔍 SPECTRA AI ANALYSIS
 
 Asset: {DEFAULT_SYMBOL}
 Market: {DEFAULT_MARKET}
 
-Reliable market data is required
-before any signal can be generated.
+Retrieving market candles...
 
-No unvalidated signal will be issued.
+Please wait while the analysis engine
+evaluates the available market data.
 
-Execution: MANUAL ONLY
+Execution: READ-ONLY
 """
-
-        await query.message.reply_text(
-            message,
-            reply_markup=main_menu(),
         )
+
+        try:
+
+            result = await run_analysis()
+
+            analysis_message = format_analysis(result)
+
+            await processing_message.edit_text(
+                analysis_message,
+                reply_markup=main_menu(),
+            )
+
+            logger.info(
+                "Analysis completed. Symbol=%s Market=%s "
+                "Signal=%s Score=%s Qualified=%s",
+                result.get("symbol"),
+                result.get("market"),
+                result.get("signal"),
+                result.get("score"),
+                result.get("qualified"),
+            )
+
+        except MarketDataError as exc:
+
+            logger.exception(
+                "Market analysis failed."
+            )
+
+            await processing_message.edit_text(
+                f"""
+🚫 ANALYSIS FAILED
+
+Asset: {DEFAULT_SYMBOL}
+Market: {DEFAULT_MARKET}
+
+SPECTRA could not validate the
+market data required for analysis.
+
+Reason:
+{str(exc)}
+
+No signal was issued.
+
+Execution: READ-ONLY
+""",
+                reply_markup=main_menu(),
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Unexpected Telegram analysis error."
+            )
+
+            await processing_message.edit_text(
+                """
+🚫 ANALYSIS ERROR
+
+An unexpected error occurred while
+processing the analysis.
+
+No signal was issued.
+
+Check the application logs.
+
+Execution: READ-ONLY
+""",
+                reply_markup=main_menu(),
+            )
 
     # --------------------------------------------------------
     # MARKET OVERVIEW
@@ -328,31 +395,30 @@ Execution: MANUAL ONLY
 
     elif query.data == "market":
 
-        normal_status = (
-            "Enabled" if config.NORMAL_MARKET_ENABLED
-            else "Disabled"
-        )
-
-        otc_status = (
-            "Enabled" if config.OTC_MARKET_ENABLED
-            else "Disabled"
-        )
-
         message = f"""
 📊 MARKET OVERVIEW
 
 NORMAL MARKET
 
 Asset: {NORMAL_SYMBOL}
-Status: {normal_status}
+
+Status: {
+    "Enabled" if config.NORMAL_MARKET_ENABLED
+    else "Disabled"
+}
 
 ━━━━━━━━━━━━━━━━━━
 
 OTC MARKET
 
 Asset: {OTC_DISPLAY_SYMBOL}
+
 Provider symbol: {OTC_PROVIDER_SYMBOL}
-Status: {otc_status}
+
+Status: {
+    "Enabled" if config.OTC_MARKET_ENABLED
+    else "Disabled"
+}
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -362,9 +428,6 @@ Data provider: OTCHARTS
 
 OTC provider symbol remains
 subject to live subscription verification.
-
-Market availability must be verified
-before analysis.
 
 Execution: READ-ONLY
 """
@@ -445,7 +508,6 @@ def create_market_stream(
     repository,
     market,
     symbol,
-    provider_symbol=None,
 ):
 
     live_stream = LiveMarketStream()
@@ -456,18 +518,10 @@ def create_market_stream(
         timeframe=DEFAULT_TIMEFRAME,
     )
 
-    stream_params = None
-
-    if provider_symbol is not None:
-        stream_params = {
-            "symbol": provider_symbol,
-        }
-
     persistent_stream = PersistentStream(
         coordinator=coordinator,
         repository=repository,
         symbols=[symbol],
-        stream_params=stream_params,
     )
 
     logger.info(
@@ -496,10 +550,6 @@ async def post_init(application: Application):
 
     try:
 
-        # ----------------------------------------------------
-        # VALIDATE MARKET CONFIGURATION
-        # ----------------------------------------------------
-
         if (
             not config.NORMAL_MARKET_ENABLED
             and not config.OTC_MARKET_ENABLED
@@ -508,65 +558,38 @@ async def post_init(application: Application):
                 "Both NORMAL and OTC markets are disabled."
             )
 
-        if config.NORMAL_MARKET_ENABLED and not NORMAL_SYMBOL:
-            raise RuntimeError(
-                "NORMAL_SYMBOL cannot be empty."
-            )
-
-        if config.OTC_MARKET_ENABLED and not OTC_PROVIDER_SYMBOL:
-            raise RuntimeError(
-                "OTC_PROVIDER_SYMBOL cannot be empty."
-            )
-
-        # ----------------------------------------------------
-        # SHARED DATABASE
-        # ----------------------------------------------------
-
         repository = CandleRepository()
 
         persistent_streams = []
 
-        # ----------------------------------------------------
         # NORMAL MARKET
-        # ----------------------------------------------------
 
         if config.NORMAL_MARKET_ENABLED:
 
-            normal_stream = create_market_stream(
-                repository=repository,
-                market="NORMAL",
-                symbol=NORMAL_SYMBOL,
-            )
-
             persistent_streams.append(
-                normal_stream
+                create_market_stream(
+                    repository=repository,
+                    market="NORMAL",
+                    symbol=NORMAL_SYMBOL,
+                )
             )
 
-        # ----------------------------------------------------
         # OTC MARKET
-        # ----------------------------------------------------
 
         if config.OTC_MARKET_ENABLED:
 
-            otc_stream = create_market_stream(
-                repository=repository,
-                market="OTC",
-                symbol=OTC_PROVIDER_SYMBOL,
-            )
-
-            persistent_streams.append(
-                otc_stream
-            )
-
             logger.warning(
-                "OTC provider symbol %s is provisional. "
-                "Live provider acceptance has not been verified.",
+                "OTC provider symbol %s is provisional.",
                 OTC_PROVIDER_SYMBOL,
             )
 
-        # ----------------------------------------------------
-        # MARKET DATA SERVICE
-        # ----------------------------------------------------
+            persistent_streams.append(
+                create_market_stream(
+                    repository=repository,
+                    market="OTC",
+                    symbol=OTC_PROVIDER_SYMBOL,
+                )
+            )
 
         market_data_service = MarketDataService(
             persistent_streams=persistent_streams,
@@ -576,10 +599,6 @@ async def post_init(application: Application):
             "market_data_service"
         ] = market_data_service
 
-        # ----------------------------------------------------
-        # START BACKGROUND STREAMS
-        # ----------------------------------------------------
-
         status = await market_data_service.start()
 
         logger.info(
@@ -587,26 +606,11 @@ async def post_init(application: Application):
             status,
         )
 
-        logger.info(
-            "Configured persistent streams: %s",
-            [
-                {
-                    "market": stream.coordinator.market,
-                    "symbols": stream.symbols,
-                }
-                for stream in persistent_streams
-            ],
-        )
-
     except Exception:
 
         logger.exception(
             "Unable to initialize live market data service."
         )
-
-        # ----------------------------------------------------
-        # CLEAN UP PARTIALLY INITIALIZED RESOURCES
-        # ----------------------------------------------------
 
         application.bot_data[
             "market_data_service"
@@ -620,7 +624,7 @@ async def post_init(application: Application):
             except Exception:
 
                 logger.exception(
-                    "Failed to close partially initialized repository."
+                    "Failed to close market repository."
                 )
 
 
