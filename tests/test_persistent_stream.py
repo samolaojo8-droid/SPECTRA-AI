@@ -7,6 +7,8 @@ from data.persistent_stream import (
     PersistentStreamError,
 )
 
+from database.candle_repository import CandleRepository
+
 
 class MockCoordinator:
 
@@ -275,3 +277,42 @@ class TestPersistentStream:
             collect_stream(stream)
 
         assert stream.persistence_errors == 1
+
+    def test_replayed_candle_after_stream_restart_is_not_duplicated(
+        self,
+        tmp_path,
+    ):
+        database_path = tmp_path / "replay_test.db"
+
+        repository = CandleRepository(
+            database_url=f"sqlite:///{database_path}"
+        )
+
+        candle = make_candle()
+
+        try:
+            # First stream session saves the candle.
+            first_stream = PersistentStream(
+                MockCoordinator([candle]),
+                repository,
+            )
+
+            collect_stream(first_stream)
+
+            assert repository.count_candles() == 1
+
+            # Simulate a restart and replay of the same candle.
+            second_stream = PersistentStream(
+                MockCoordinator([candle]),
+                repository,
+            )
+
+            collect_stream(second_stream)
+
+            assert second_stream.candles_received == 1
+            assert second_stream.candles_saved == 0
+            assert second_stream.duplicates == 1
+            assert repository.count_candles() == 1
+
+        finally:
+            repository.close()
