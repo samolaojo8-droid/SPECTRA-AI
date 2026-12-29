@@ -21,14 +21,37 @@ class MarketDataService:
 
     def __init__(
         self,
-        persistent_stream: PersistentStream,
+        persistent_stream: Optional[PersistentStream] = None,
+        persistent_streams: Optional[list] = None,
     ):
-        if persistent_stream is None:
+        streams = []
+
+        if persistent_stream is not None:
+            streams.append(persistent_stream)
+
+        if persistent_streams is not None:
+
+            if not isinstance(persistent_streams, (list, tuple)):
+                raise MarketDataServiceError(
+                    "persistent_streams must be a list or tuple."
+                )
+
+            streams.extend(persistent_streams)
+
+        if not streams:
             raise MarketDataServiceError(
-                "A persistent stream is required."
+                "At least one persistent stream is required."
             )
 
-        self.persistent_stream = persistent_stream
+        if any(stream is None for stream in streams):
+            raise MarketDataServiceError(
+                "Persistent streams cannot contain None."
+            )
+
+        self.persistent_streams = list(streams)
+
+        # Backward compatibility with the original interface.
+        self.persistent_stream = self.persistent_streams[0]
 
         self.task: Optional[asyncio.Task] = None
 
@@ -39,6 +62,8 @@ class MarketDataService:
         self.last_candle = None
 
         self.candles_processed = 0
+
+        self.stream_errors = {}
 
     async def start(self) -> Dict[str, Any]:
 
@@ -54,7 +79,12 @@ class MarketDataService:
 
         self.running = True
         self.last_error = None
-        self.started_at = datetime.now(timezone.utc).isoformat()
+        self.stream_errors = {}
+
+        self.started_at = datetime.now(
+            timezone.utc
+        ).isoformat()
+
         self.stopped_at = None
 
         self.task = asyncio.create_task(
@@ -63,15 +93,26 @@ class MarketDataService:
         )
 
         logger.info(
-            "Market data service started."
+            "Market data service started with %s streams.",
+            len(self.persistent_streams),
         )
 
         return self.get_status()
 
-    async def _run(self) -> None:
+    async def _consume_stream(
+        self,
+        stream: PersistentStream,
+    ) -> None:
+
+        market = getattr(
+            stream.coordinator,
+            "market",
+            "UNKNOWN",
+        )
 
         try:
-            async for candle in self.persistent_stream.run():
+
+            async for candle in stream.run():
 
                 self.last_candle = {
                     "symbol": candle.get("symbol"),
@@ -91,33 +132,75 @@ class MarketDataService:
                 )
 
         except asyncio.CancelledError:
+
             logger.info(
-                "Market data service cancellation requested."
+                "%s market stream cancellation requested.",
+                market,
             )
+
             raise
 
         except PersistentStreamError as exc:
+
+            self.stream_errors[market] = str(exc)
+
             self.last_error = str(exc)
 
             logger.exception(
-                "Persistent market stream failed."
+                "%s persistent market stream failed.",
+                market,
             )
 
         except Exception as exc:
+
+            self.stream_errors[market] = str(exc)
+
             self.last_error = str(exc)
 
             logger.exception(
-                "Unexpected market data service failure."
+                "Unexpected %s market stream failure.",
+                market,
+            )
+
+    async def _run(self) -> None:
+
+        try:
+
+            await asyncio.gather(
+                *[
+                    self._consume_stream(stream)
+                    for stream in self.persistent_streams
+                ]
+            )
+
+        except asyncio.CancelledError:
+
+            logger.info(
+                "Market data service cancellation requested."
+            )
+
+            raise
+
+        except Exception as exc:
+
+            self.last_error = str(exc)
+
+            logger.exception(
+                "Market data service encountered an unexpected failure."
             )
 
         finally:
+
             self.running = False
+
             self.stopped_at = datetime.now(
                 timezone.utc
             ).isoformat()
 
             logger.info(
-                "Market data service stopped."
+                "Market data service stopped. "
+                "Candles processed: %s",
+                self.candles_processed,
             )
 
     async def stop(self) -> Dict[str, Any]:
@@ -130,6 +213,7 @@ class MarketDataService:
                 await self.task
 
             except asyncio.CancelledError:
+
                 logger.info(
                     "Market data service stopped safely."
                 )
@@ -137,6 +221,7 @@ class MarketDataService:
         self.running = False
 
         if self.stopped_at is None:
+
             self.stopped_at = datetime.now(
                 timezone.utc
             ).isoformat()
@@ -152,7 +237,10 @@ class MarketDataService:
 
     def get_status(self) -> Dict[str, Any]:
 
-        stream_status = self.persistent_stream.get_status()
+        stream_statuses = [
+            stream.get_status()
+            for stream in self.persistent_streams
+        ]
 
         return {
             "service": "SPECTRA-MARKET-DATA",
@@ -162,17 +250,43 @@ class MarketDataService:
             "candles_processed": self.candles_processed,
             "last_candle": self.last_candle,
             "last_error": self.last_error,
-            "stream": stream_status,
+            "stream_errors": dict(self.stream_errors),
+
+            # Original single-stream status interface.
+            "stream": stream_statuses[0],
+
+            # New multi-stream status interface.
+            "streams": stream_statuses,
         }
 
     def close(self) -> None:
 
         if self.running:
             raise MarketDataServiceError(
-                "Stop the service before closing its repository."
+                "Stop the service before closing its repositories."
             )
 
-        self.persistent_stream.close()
+        # Avoid disposing the same shared repository twice.
+        closed_repositories = set()
+
+        for stream in self.persistent_streams:
+
+            repository = getattr(
+                stream,
+                "repository",
+                None,
+            )
+
+            if repository is not None:
+
+                repository_id = id(repository)
+
+                if repository_id in closed_repositories:
+                    continue
+
+                closed_repositories.add(repository_id)
+
+            stream.close()
 
         logger.info(
             "Market data service resources closed."
