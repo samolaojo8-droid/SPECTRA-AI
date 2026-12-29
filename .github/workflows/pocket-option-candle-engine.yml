@@ -1,0 +1,64 @@
+name: Pocket Option Demo Candle Engine
+
+on:
+  workflow_run:
+    workflows:
+      - Pocket Option Demo Tick Collector
+    types:
+      - completed
+    branches:
+      - main
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build-candles:
+    if: >
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download tick collector artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: pocket-option-demo-ticks
+          path: artifacts/ticks
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Verify input data
+        run: |
+          echo "Checking downloaded tick data..."
+          ls -lah artifacts/ticks/
+          test -s artifacts/ticks/pocket_option_ticks.csv
+
+      - name: Build candles
+        run: |
+          python scripts/build_candles.py
+
+      - name: Display quality report
+        run: |
+          cat artifacts/candles/data_quality_report.json
+
+      - name: Upload candles and quality report
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocket-option-candles-and-quality-report
+          path: artifacts/candles/
+          if-no-files-found: error
+          retention-days: 7
