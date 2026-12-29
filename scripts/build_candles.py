@@ -1,27 +1,47 @@
 #!/usr/bin/env python3
 """
-SPECTRA-AI Pocket Option Demo Tick-to-Candle Engine.
+SPECTRA-AI Pocket Option Tick-to-Candle Engine.
 
-Input:
+Supports:
+1. Standard demo tick collection.
+2. Historical demo tick collection.
+
+Default input:
     artifacts/ticks/pocket_option_ticks.csv
 
-Outputs:
+Default outputs:
     artifacts/candles/pocket_option_candles.csv
     artifacts/candles/data_quality_report.json
+
+Historical usage:
+    python scripts/build_candles.py \
+        --input artifacts/historical/SESSION_ID/pocket_option_ticks.csv
+
+Historical outputs:
+    artifacts/historical/SESSION_ID/candles/
 
 Research only. No trading or order execution.
 """
 
+import argparse
 import csv
 import json
 import logging
+import math
+
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-INPUT_FILE = Path("artifacts/ticks/pocket_option_ticks.csv")
-OUTPUT_DIR = Path("artifacts/candles")
+
+DEFAULT_INPUT = Path(
+    "artifacts/ticks/pocket_option_ticks.csv"
+)
+
+DEFAULT_OUTPUT_DIR = Path(
+    "artifacts/candles"
+)
 
 TIMEFRAMES = {
     "1m": 60,
@@ -31,6 +51,7 @@ TIMEFRAMES = {
 
 TIMESTAMP_TOLERANCE_SECONDS = 1.5
 
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(levelname)s - %(message)s",
@@ -39,18 +60,46 @@ logging.basicConfig(
 logger = logging.getLogger("SPECTRA-CANDLE-ENGINE")
 
 
+def parse_arguments():
+    parser = argparse.ArgumentParser(
+        description="Build research-only Pocket Option candles."
+    )
+
+    parser.add_argument(
+        "--input",
+        type=Path,
+        default=DEFAULT_INPUT,
+        help="Input tick CSV file.",
+    )
+
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Output directory. Defaults depend on input type.",
+    )
+
+    return parser.parse_args()
+
+
 def parse_utc(value):
     """Parse ISO-8601 timestamp and normalize to UTC."""
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+    parsed = datetime.fromisoformat(
+        value.replace("Z", "+00:00")
+    )
 
     if parsed.tzinfo is None:
-        raise ValueError("Timestamp has no timezone information")
+        raise ValueError(
+            "Timestamp has no timezone information"
+        )
 
     return parsed.astimezone(timezone.utc)
 
 
 def utc_string(timestamp):
     """Convert Unix timestamp to ISO-8601 UTC."""
+
     return datetime.fromtimestamp(
         timestamp,
         timezone.utc,
@@ -58,10 +107,12 @@ def utc_string(timestamp):
 
 
 def load_ticks(path):
-    """Load and validate raw tick data."""
+    """Load, validate, and diagnose raw tick data."""
 
     if not path.exists():
-        raise FileNotFoundError(f"Tick file not found: {path}")
+        raise FileNotFoundError(
+            f"Tick file not found: {path}"
+        )
 
     ticks = []
     invalid_rows = []
@@ -71,6 +122,8 @@ def load_ticks(path):
 
     seen = set()
     last_timestamp_by_asset = {}
+
+    session_ids = set()
 
     with path.open(
         "r",
@@ -94,7 +147,14 @@ def load_ticks(path):
                 f"CSV must contain: {sorted(required)}"
             )
 
-        for line_number, row in enumerate(reader, start=2):
+        has_session_id = (
+            "session_id" in reader.fieldnames
+        )
+
+        for line_number, row in enumerate(
+            reader,
+            start=2,
+        ):
 
             try:
                 asset = row["asset"].strip()
@@ -102,38 +162,59 @@ def load_ticks(path):
                 if not asset:
                     raise ValueError("Empty asset")
 
-                timestamp = float(row["timestamp"])
-                price = Decimal(row["price"].strip())
+                timestamp = float(
+                    row["timestamp"]
+                )
+
+                if not math.isfinite(timestamp):
+                    raise ValueError(
+                        "Non-finite timestamp"
+                    )
 
                 if timestamp <= 0:
-                    raise ValueError("Invalid timestamp")
+                    raise ValueError(
+                        "Invalid timestamp"
+                    )
+
+                price = Decimal(
+                    row["price"].strip()
+                )
 
                 if not price.is_finite() or price <= 0:
-                    raise ValueError("Invalid price")
+                    raise ValueError(
+                        "Invalid price"
+                    )
 
                 timestamp_utc = parse_utc(
                     row["timestamp_utc"]
                 )
 
-                expected_timestamp = timestamp_utc.timestamp()
+                expected_timestamp = (
+                    timestamp_utc.timestamp()
+                )
 
-                difference = abs(
+                difference = (
                     timestamp - expected_timestamp
                 )
 
-                if difference > TIMESTAMP_TOLERANCE_SECONDS:
+                if abs(difference) > TIMESTAMP_TOLERANCE_SECONDS:
                     timestamp_mismatches.append({
                         "line": line_number,
                         "asset": asset,
                         "difference_seconds": round(
-                            timestamp - expected_timestamp,
+                            difference,
                             6,
                         ),
                     })
 
-                previous = last_timestamp_by_asset.get(asset)
+                previous = last_timestamp_by_asset.get(
+                    asset
+                )
 
-                if previous is not None and timestamp < previous:
+                if (
+                    previous is not None
+                    and timestamp < previous
+                ):
                     out_of_order.append({
                         "line": line_number,
                         "asset": asset,
@@ -142,6 +223,16 @@ def load_ticks(path):
                     })
 
                 last_timestamp_by_asset[asset] = timestamp
+
+                session_id = ""
+
+                if has_session_id:
+                    session_id = (
+                        row.get("session_id") or ""
+                    ).strip()
+
+                    if session_id:
+                        session_ids.add(session_id)
 
                 duplicate_key = (
                     asset,
@@ -156,6 +247,7 @@ def load_ticks(path):
                         "timestamp": timestamp,
                         "price": str(price),
                     })
+
                     continue
 
                 seen.add(duplicate_key)
@@ -164,6 +256,7 @@ def load_ticks(path):
                     "asset": asset,
                     "timestamp": timestamp,
                     "price": price,
+                    "session_id": session_id,
                 })
 
             except (
@@ -180,7 +273,15 @@ def load_ticks(path):
                 })
 
     if not ticks:
-        raise ValueError("No valid ticks found.")
+        raise ValueError(
+            "No valid ticks found."
+        )
+
+    if len(session_ids) > 1:
+        raise ValueError(
+            "Input contains multiple historical session IDs. "
+            "Process each session separately."
+        )
 
     return {
         "ticks": ticks,
@@ -188,11 +289,23 @@ def load_ticks(path):
         "duplicates": duplicates,
         "out_of_order": out_of_order,
         "timestamp_mismatches": timestamp_mismatches,
+        "session_id": (
+            next(iter(session_ids))
+            if session_ids
+            else None
+        ),
     }
 
 
 def build_candles(ticks):
-    """Build OHLC candles independently for each asset."""
+    """
+    Build OHLC candles independently for each asset.
+
+    A candle is complete only when the observed collection
+    covers its full time interval.
+
+    No synthetic prices or missing candles are created.
+    """
 
     grouped = defaultdict(list)
 
@@ -208,6 +321,14 @@ def build_candles(ticks):
             key=lambda item: item["timestamp"]
         )
 
+        collection_start = (
+            asset_ticks[0]["timestamp"]
+        )
+
+        collection_end = (
+            asset_ticks[-1]["timestamp"]
+        )
+
         for timeframe, seconds in TIMEFRAMES.items():
 
             buckets = defaultdict(list)
@@ -221,14 +342,14 @@ def build_candles(ticks):
 
                 buckets[bucket_start].append(tick)
 
-            bucket_starts = sorted(buckets.keys())
+            bucket_starts = sorted(
+                buckets.keys()
+            )
 
             if not bucket_starts:
                 continue
 
-            first_bucket = bucket_starts[0]
-
-            # Detect gaps without inventing candles.
+            # Detect missing candle intervals.
             for previous, current in zip(
                 bucket_starts,
                 bucket_starts[1:],
@@ -259,13 +380,15 @@ def build_candles(ticks):
                     for item in bucket_ticks
                 ]
 
-                bucket_end = bucket_start + seconds
+                bucket_end = (
+                    bucket_start + seconds
+                )
 
-                # The first candle is always incomplete because
-                # collection may have started midway through it.
+                # The collection must cover the complete
+                # candle interval before it can be marked complete.
                 is_complete = (
-                    bucket_start != first_bucket
-                    and bucket_end <= asset_ticks[-1]["timestamp"]
+                    collection_start <= bucket_start
+                    and collection_end >= bucket_end
                 )
 
                 candles.append({
@@ -299,6 +422,11 @@ def build_candles(ticks):
 def save_candles(candles, path):
     """Save generated candles to CSV."""
 
+    path.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
     fields = [
         "asset",
         "timeframe",
@@ -331,8 +459,9 @@ def build_quality_report(
     data,
     candles,
     missing_intervals,
+    input_file,
 ):
-    """Generate machine-readable data-quality report."""
+    """Generate a machine-readable quality report."""
 
     ticks = data["ticks"]
 
@@ -383,7 +512,11 @@ def build_quality_report(
 
         "trading_enabled": False,
 
-        "input_file": str(INPUT_FILE),
+        "account_mode": "DEMO",
+
+        "input_file": str(input_file),
+
+        "session_id": data["session_id"],
 
         "assets": assets,
 
@@ -391,26 +524,40 @@ def build_quality_report(
             "valid_ticks": len(ticks),
 
             "first_tick_utc": utc_string(
-                min(t["timestamp"] for t in ticks)
+                min(
+                    tick["timestamp"]
+                    for tick in ticks
+                )
             ),
 
             "last_tick_utc": utc_string(
-                max(t["timestamp"] for t in ticks)
+                max(
+                    tick["timestamp"]
+                    for tick in ticks
+                )
             ),
         },
 
         "data_quality": {
-            "invalid_rows": len(data["invalid_rows"]),
+            "invalid_rows": len(
+                data["invalid_rows"]
+            ),
 
-            "exact_duplicates": len(data["duplicates"]),
+            "exact_duplicates": len(
+                data["duplicates"]
+            ),
 
-            "out_of_order_rows": len(data["out_of_order"]),
+            "out_of_order_rows": len(
+                data["out_of_order"]
+            ),
 
             "timestamp_mismatches": len(
                 data["timestamp_mismatches"]
             ),
 
-            "missing_intervals": len(missing_intervals),
+            "missing_intervals": len(
+                missing_intervals
+            ),
         },
 
         "candle_summary": candle_summary,
@@ -421,8 +568,8 @@ def build_quality_report(
             "Tick count represents feed updates, not exchange volume.",
             "OTC and non-OTC assets are processed separately.",
             "Missing intervals are reported, not filled with synthetic prices.",
-            "The first candle is treated as incomplete.",
-            "The final candle is incomplete until its interval closes.",
+            "Candle completeness is based on observed collection boundaries.",
+            "A complete candle does not guarantee uninterrupted tick coverage.",
             "Candle generation does not establish a profitable trading edge.",
             "This engine does not execute trades.",
         ],
@@ -431,30 +578,66 @@ def build_quality_report(
 
 def main():
 
-    OUTPUT_DIR.mkdir(
+    args = parse_arguments()
+
+    input_file = args.input
+
+    # Historical files are stored inside unique session folders.
+    # Their outputs are saved in a candles subfolder so sessions
+    # cannot overwrite each other.
+    if args.output_dir is not None:
+        output_dir = args.output_dir
+
+    elif "historical" in input_file.parts:
+        output_dir = (
+            input_file.parent / "candles"
+        )
+
+    else:
+        output_dir = DEFAULT_OUTPUT_DIR
+
+    output_dir.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    logger.info("Starting SPECTRA-AI candle engine.")
+    logger.info(
+        "Starting SPECTRA-AI candle engine."
+    )
 
-    data = load_ticks(INPUT_FILE)
+    logger.info(
+        "Input file: %s",
+        input_file,
+    )
+
+    logger.info(
+        "Output directory: %s",
+        output_dir,
+    )
+
+    data = load_ticks(input_file)
 
     logger.info(
         "Loaded %s valid ticks.",
         len(data["ticks"]),
     )
 
+    if data["session_id"]:
+        logger.info(
+            "Historical session: %s",
+            data["session_id"],
+        )
+
     candles, missing_intervals = build_candles(
         data["ticks"]
     )
 
     candle_file = (
-        OUTPUT_DIR / "pocket_option_candles.csv"
+        output_dir / "pocket_option_candles.csv"
     )
 
     report_file = (
-        OUTPUT_DIR / "data_quality_report.json"
+        output_dir / "data_quality_report.json"
     )
 
     save_candles(
@@ -466,14 +649,21 @@ def main():
         data,
         candles,
         missing_intervals,
+        input_file,
     )
 
     report["diagnostic_examples"] = {
-        "invalid_rows": data["invalid_rows"][:20],
+        "invalid_rows": (
+            data["invalid_rows"][:20]
+        ),
 
-        "duplicates": data["duplicates"][:20],
+        "duplicates": (
+            data["duplicates"][:20]
+        ),
 
-        "out_of_order": data["out_of_order"][:20],
+        "out_of_order": (
+            data["out_of_order"][:20]
+        ),
 
         "timestamp_mismatches": (
             data["timestamp_mismatches"][:20]
@@ -491,7 +681,9 @@ def main():
             indent=2,
         )
 
-    logger.info("CANDLE GENERATION COMPLETED.")
+    logger.info(
+        "CANDLE GENERATION COMPLETED."
+    )
 
     for asset, timeframes in report[
         "candle_summary"
@@ -524,9 +716,15 @@ def main():
         report["data_quality"]["missing_intervals"],
     )
 
-    logger.info("Candles saved: %s", candle_file)
+    logger.info(
+        "Candles saved: %s",
+        candle_file,
+    )
 
-    logger.info("Quality report saved: %s", report_file)
+    logger.info(
+        "Quality report saved: %s",
+        report_file,
+    )
 
 
 if __name__ == "__main__":
