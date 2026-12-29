@@ -138,7 +138,6 @@ def make_recovery_coordinator(
 ):
     stream = SequenceMockStream(sessions)
 
-    # Defaults can safely be overridden by individual tests.
     configuration = {
         "max_reconnect_attempts": 2,
         "retry_initial_delay": 0,
@@ -157,9 +156,9 @@ def make_recovery_coordinator(
     return coordinator, stream
 
 
-# ---------------------------------------------------------
+# =========================================================
 # BASIC INITIALIZATION
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_coordinator_initialization():
@@ -188,9 +187,9 @@ def test_invalid_configuration_rejected(market, timeframe):
         )
 
 
-# ---------------------------------------------------------
+# =========================================================
 # EVENT PROCESSING
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_non_tick_event_is_ignored():
@@ -323,9 +322,9 @@ def test_normal_and_otc_coordinators_are_separate():
     assert otc.get_builder("EURUSD").market == "OTC"
 
 
-# ---------------------------------------------------------
+# =========================================================
 # BUILDERS AND STATUS
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_get_builder_normalizes_symbol():
@@ -400,9 +399,9 @@ def test_reset_while_running_is_rejected():
         coordinator.reset()
 
 
-# ---------------------------------------------------------
+# =========================================================
 # NORMAL STREAM OPERATION
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_run_yields_completed_candles():
@@ -563,9 +562,9 @@ def test_run_cannot_leave_coordinator_running():
     run_async(scenario())
 
 
-# ---------------------------------------------------------
+# =========================================================
 # RECOVERY CONFIGURATION
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_recovery_configuration_validation():
@@ -587,9 +586,9 @@ def test_recovery_configuration_validation():
             )
 
 
-# ---------------------------------------------------------
+# =========================================================
 # RECONNECTION
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_reconnects_after_live_stream_error():
@@ -717,9 +716,9 @@ def test_no_reconnection_when_retry_limit_is_zero():
     run_async(scenario())
 
 
-# ---------------------------------------------------------
+# =========================================================
 # CLEAN STREAM TERMINATION
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_normal_stream_termination_can_trigger_reconnection():
@@ -807,9 +806,9 @@ def test_reconnection_stops_after_clean_close_retry_limit():
     run_async(scenario())
 
 
-# ---------------------------------------------------------
+# =========================================================
 # RETRY BACKOFF
-# ---------------------------------------------------------
+# =========================================================
 
 
 def test_retry_delay_uses_exponential_backoff(monkeypatch):
@@ -842,4 +841,7 @@ def test_retry_delay_uses_exponential_backoff(monkeypatch):
         assert stream.connection_count == 3
         assert delays == [1, 2]
 
-    run_async(scena
+    run_async(scenario())
+
+
+def test_retry_delay_respects_maximum_backoff(monkey
