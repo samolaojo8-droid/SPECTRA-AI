@@ -1,4 +1,4 @@
-ftimport asyncio
+import asyncio
 
 import pytest
 
