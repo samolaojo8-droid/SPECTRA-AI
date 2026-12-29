@@ -173,13 +173,6 @@ class CandleRepository:
 
     VALID_MARKETS = {"NORMAL", "OTC"}
 
-    IDENTITY_COLUMNS = [
-        "symbol",
-        "market",
-        "timeframe",
-        "time",
-    ]
-
     def __init__(
         self,
         database_url: Optional[str] = None,
@@ -458,11 +451,8 @@ class CandleRepository:
         Atomically insert a candle if its identity does not exist.
 
         Returns:
-            (True, id)  - A new candle was inserted.
-            (False, id) - The candle already existed.
-
-        The database unique constraint and ON CONFLICT handling
-        protect against simultaneous writers.
+            (True, id): A new candle was inserted.
+            (False, id): The candle already existed.
         """
 
         dialect = self.engine.dialect.name
@@ -830,4 +820,39 @@ class CandleRepository:
             )
 
         if market is not None:
-  
+            market = self._validate_market(market)
+
+            statement = statement.where(
+                MarketCandle.market == market
+            )
+
+        if timeframe is not None:
+            timeframe = self._validate_timeframe(timeframe)
+
+            statement = statement.where(
+                MarketCandle.timeframe == timeframe
+            )
+
+        try:
+
+            with self.Session() as session:
+
+                result = session.execute(statement)
+                session.commit()
+
+                return result.rowcount or 0
+
+        except Exception as exc:
+
+            logger.exception(
+                "Candle deletion failed."
+            )
+
+            raise RepositoryError(
+                "Unable to delete stored candles."
+            ) from exc
+
+    def close(self) -> None:
+
+        if self.engine is not None:
+            self.engine.dispose()
