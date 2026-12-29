@@ -4,9 +4,7 @@ import os
 from typing import Any, AsyncIterator, Dict, Optional
 
 from data.stream_coordinator import StreamCoordinator
-from database.candle_repository import (
-    CandleRepository,
-)
+from database.candle_repository import CandleRepository
 
 
 logger = logging.getLogger("SPECTRA.PERSISTENT_STREAM")
@@ -38,9 +36,6 @@ class PersistentStream:
             else CandleRepository()
         )
 
-        # Resolve symbols from explicit configuration
-        # or the SPECTRA_SYMBOLS environment variable.
-
         configured_symbols = symbols
 
         if configured_symbols is None:
@@ -57,6 +52,7 @@ class PersistentStream:
                 ]
 
         if configured_symbols is not None:
+
             if (
                 not isinstance(
                     configured_symbols,
@@ -71,12 +67,14 @@ class PersistentStream:
             normalized_symbols = []
 
             for symbol in configured_symbols:
+
                 if (
                     not isinstance(symbol, str)
                     or not symbol.strip()
                 ):
                     raise ValueError(
-                        "Every configured symbol must be a non-empty string."
+                        "Every configured symbol must be "
+                        "a non-empty string."
                     )
 
                 normalized = symbol.strip().upper()
@@ -89,9 +87,9 @@ class PersistentStream:
         else:
             self.symbols = None
 
-        if stream_params is not None and not isinstance(
-            stream_params,
-            dict,
+        if (
+            stream_params is not None
+            and not isinstance(stream_params, dict)
         ):
             raise ValueError(
                 "stream_params must be a dictionary."
@@ -104,6 +102,7 @@ class PersistentStream:
         )
 
         self.running = False
+
         self.candles_received = 0
         self.candles_saved = 0
         self.duplicates = 0
@@ -163,21 +162,30 @@ class PersistentStream:
         self.running = True
 
         logger.info(
-            "Starting persistent candle stream."
+            "Starting persistent candle stream. "
+            "Market=%s Symbols=%s",
+            getattr(self.coordinator, "market", "UNKNOWN"),
+            self.symbols or [],
         )
 
         try:
 
-            # Pass symbols to the real StreamCoordinator.
-            # Keep compatibility with existing mock coordinators
-            # that implement run() without arguments.
-
             if self.symbols is not None:
+
                 coordinator_stream = self.coordinator.run(
                     symbols=self.symbols,
                     params=self.stream_params,
                 )
+
+            elif isinstance(self.coordinator, StreamCoordinator):
+
+                raise PersistentStreamError(
+                    "At least one symbol must be configured "
+                    "for a live persistent stream."
+                )
+
             else:
+                # Preserve compatibility with existing test mocks.
                 coordinator_stream = self.coordinator.run()
 
             async for candle in coordinator_stream:
@@ -187,11 +195,13 @@ class PersistentStream:
                 prepared = self._prepare_candle(candle)
 
                 try:
+
                     result = self.repository.save_candle(
                         prepared
                     )
 
                 except Exception as exc:
+
                     self.persistence_errors += 1
 
                     logger.exception(
@@ -209,12 +219,15 @@ class PersistentStream:
                 )
 
                 if status == "SUCCESS":
+
                     self.candles_saved += 1
 
                 elif status == "DUPLICATE":
+
                     self.duplicates += 1
 
                 else:
+
                     self.persistence_errors += 1
 
                     raise PersistentStreamError(
@@ -234,6 +247,7 @@ class PersistentStream:
             raise
 
         except Exception as exc:
+
             logger.exception(
                 "Persistent stream stopped unexpectedly."
             )
@@ -243,6 +257,7 @@ class PersistentStream:
             ) from exc
 
         finally:
+
             self.running = False
 
             logger.info(
@@ -262,8 +277,16 @@ class PersistentStream:
             "candles_saved": self.candles_saved,
             "duplicates": self.duplicates,
             "persistence_errors": self.persistence_errors,
-            "market": self.coordinator.market,
-            "timeframe": self.coordinator.timeframe,
+            "market": getattr(
+                self.coordinator,
+                "market",
+                "UNKNOWN",
+            ),
+            "timeframe": getattr(
+                self.coordinator,
+                "timeframe",
+                "UNKNOWN",
+            ),
             "symbols": self.symbols or [],
         }
 
