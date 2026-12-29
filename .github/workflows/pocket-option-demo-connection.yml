@@ -97,8 +97,8 @@ jobs:
               @client.on.update_close_value
               async def on_price(items):
                   for item in items:
-                      asset = item.get("asset")
-                      value = item.get("value")
+                      asset = str(item.asset)
+                      value = item.value
 
                       if asset in received:
                           received[asset] += 1
