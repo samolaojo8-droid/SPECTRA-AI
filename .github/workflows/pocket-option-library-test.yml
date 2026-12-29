@@ -1,0 +1,121 @@
+name: Pocket Option Library Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-library:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install test library
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install BinaryOptionsToolsV2==0.2.18
+
+      - name: Test Pocket Option guest connection
+        run: |
+          python - <<'PY'
+          import asyncio
+          import importlib.metadata
+
+          from BinaryOptionsToolsV2 import PocketOptionAsync
+
+          async def main():
+              print("Library version:",
+                    importlib.metadata.version("BinaryOptionsToolsV2"))
+
+              print("Testing guest demo connection...")
+
+              try:
+                  client = await asyncio.wait_for(
+                      PocketOptionAsync.try_demo(),
+                      timeout=45
+                  )
+
+                  async with client:
+                      print("Connected:", client.is_connected())
+
+                      assets = await asyncio.wait_for(
+                          client.active_assets(),
+                          timeout=20
+                      )
+
+                      print("Assets received:", len(assets))
+
+                      symbols = [
+                          item.get("symbol")
+                          for item in assets
+                          if isinstance(item, dict)
+                      ]
+
+                      print("Sample assets:", symbols[:15])
+
+                      if not symbols:
+                          print("RESULT: No assets received.")
+                          return
+
+                      preferred = next(
+                          (s for s in symbols if s == "EURUSD_otc"),
+                          next(
+                              (s for s in symbols if s == "EURUSD"),
+                              symbols[0]
+                          )
+                      )
+
+                      print("Testing historical candles:", preferred)
+
+                      try:
+                          candles = await asyncio.wait_for(
+                              client.get_candles(preferred, 60, 5),
+                              timeout=25
+                          )
+                          print("Historical candles received:",
+                                len(candles))
+                          if candles:
+                              print("Latest candle:", candles[-1])
+                      except Exception as exc:
+                          print("Historical data test failed:",
+                                type(exc).__name__, str(exc)[:200])
+
+                      print("Testing live candle subscription:",
+                            preferred)
+
+                      try:
+                          subscription = await asyncio.wait_for(
+                              client.subscribe_symbol(preferred),
+                              timeout=20
+                          )
+
+                          candle = await asyncio.wait_for(
+                              anext(subscription),
+                              timeout=20
+                          )
+
+                          print("Live candle received:", candle)
+
+                          await client.unsubscribe(preferred)
+
+                      except Exception as exc:
+                          print("Live subscription test failed:",
+                                type(exc).__name__, str(exc)[:200])
+
+              except Exception as exc:
+                  print("CONNECTION FAILED:",
+                        type(exc).__name__, str(exc)[:300])
+                  raise
+
+          asyncio.run(main())
+          PY
