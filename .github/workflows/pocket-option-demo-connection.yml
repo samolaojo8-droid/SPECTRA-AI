@@ -1,0 +1,146 @@
+name: Pocket Option Demo Connection Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-connection:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Pocket Option SDK
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://github.com/lordralinc/pocket_option.git"
+
+      - name: Connect and test market feeds
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+
+          from pocket_option import PocketOptionClient
+          from pocket_option.constants import Regions
+          from pocket_option.models import AuthorizationData, Asset
+
+          session = os.environ.get("PO_SESSION", "")
+          uid = os.environ.get("PO_UID", "")
+          demo = os.environ.get("PO_IS_DEMO", "")
+
+          if not session or not uid:
+              raise RuntimeError("Missing Pocket Option credentials.")
+
+          if demo != "1":
+              raise RuntimeError("Demo-only safety check failed.")
+
+          if not uid.isdigit():
+              raise RuntimeError("PO_UID must be numeric.")
+
+          client = PocketOptionClient(logger=True)
+
+          received = {
+              "EURUSD": 0,
+              "EURUSD_otc": 0,
+          }
+
+          authenticated = asyncio.Event()
+          finished = asyncio.Event()
+
+          async def main():
+
+              @client.on.connect
+              async def on_connect():
+                  print("WEBSOCKET CONNECTED")
+
+                  auth = AuthorizationData.model_validate({
+                      "session": session,
+                      "isDemo": 1,
+                      "uid": int(uid),
+                      "platform": 2,
+                      "isFastHistory": True,
+                      "isOptimized": True,
+                  })
+
+                  await client.emit.auth(auth)
+
+              @client.on.success_auth
+              async def on_auth(data):
+                  print("DEMO AUTHENTICATION SUCCESSFUL")
+
+                  authenticated.set()
+
+                  await client.emit.subscribe_to_asset(Asset.EURUSD)
+                  await client.emit.subscribe_to_asset(
+                      Asset.EURUSD_otc
+                  )
+
+                  print("SUBSCRIBED: EURUSD")
+                  print("SUBSCRIBED: EURUSD_otc")
+
+              @client.on.update_close_value
+              async def on_price(items):
+                  for item in items:
+                      asset = item.get("asset")
+                      value = item.get("value")
+
+                      if asset in received:
+                          received[asset] += 1
+
+                          print(
+                              f"PRICE UPDATE: {asset} = {value}"
+                          )
+
+                  if all(received.values()):
+                      finished.set()
+
+              try:
+                  print("CONNECTING TO POCKET OPTION DEMO...")
+
+                  await client.connect(Regions.DEMO)
+
+                  await asyncio.wait_for(
+                      authenticated.wait(),
+                      timeout=30
+                  )
+
+                  try:
+                      await asyncio.wait_for(
+                          finished.wait(),
+                          timeout=60
+                      )
+                  except asyncio.TimeoutError:
+                      print("Feed collection time limit reached.")
+
+              finally:
+                  await client.disconnect()
+
+              print("\n========== RESULTS ==========")
+              print("EURUSD updates:", received["EURUSD"])
+              print("EURUSD OTC updates:", received["EURUSD_otc"])
+
+              if not any(received.values()):
+                  raise RuntimeError(
+                      "Authenticated, but no price updates received."
+                  )
+
+              print("RESULT: DEMO CONNECTION TEST COMPLETED.")
+
+          asyncio.run(main())
+          PY
