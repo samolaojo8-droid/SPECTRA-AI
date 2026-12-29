@@ -863,6 +863,7 @@ def test_retry_delay_respects_maximum_backoff(monkeypatch):
                 {"error": LiveStreamError("Failure 3")},
                 {"events": []},
             ],
+            max_reconnect_attempts=3,
             retry_initial_delay=2,
             retry_max_delay=3,
         )
