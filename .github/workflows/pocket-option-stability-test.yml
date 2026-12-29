@@ -61,12 +61,12 @@ jobs:
               "EURUSD_otc": 0,
           }
 
-          authenticated = asyncio.Event()
-          last_update = None
-          start_time = None
+          state = {
+              "authenticated": asyncio.Event(),
+              "last_update": None,
+          }
 
           async def main():
-              nonlocal last_update, start_time
 
               @client.on.connect
               async def on_connect():
@@ -87,7 +87,7 @@ jobs:
               async def on_auth(data):
                   print("DEMO AUTHENTICATION SUCCESSFUL")
 
-                  authenticated.set()
+                  state["authenticated"].set()
 
                   await client.emit.subscribe_to_asset(Asset.EURUSD)
                   await client.emit.subscribe_to_asset(
@@ -99,14 +99,12 @@ jobs:
 
               @client.on.update_close_value
               async def on_price(items):
-                  nonlocal last_update
-
                   for item in items:
                       asset = str(item.asset)
 
                       if asset in received:
                           received[asset] += 1
-                          last_update = time.monotonic()
+                          state["last_update"] = time.monotonic()
 
               try:
                   print("CONNECTING TO POCKET OPTION DEMO...")
@@ -114,11 +112,12 @@ jobs:
                   await client.connect(Regions.DEMO)
 
                   await asyncio.wait_for(
-                      authenticated.wait(),
+                      state["authenticated"].wait(),
                       timeout=30
                   )
 
                   start_time = time.monotonic()
+
                   print("STARTING FIVE-MINUTE STABILITY TEST...")
 
                   for minute in range(1, 6):
@@ -129,21 +128,33 @@ jobs:
                       print(f"\n--- MINUTE {minute} ---")
                       print("Elapsed seconds:", elapsed)
                       print("EURUSD updates:", received["EURUSD"])
-                      print("EURUSD OTC updates:", received["EURUSD_otc"])
+                      print(
+                          "EURUSD OTC updates:",
+                          received["EURUSD_otc"]
+                      )
+
+                      last_update = state["last_update"]
 
                       if last_update is None:
                           if elapsed >= 120:
                               raise RuntimeError(
                                   "No market updates received for two minutes."
                               )
+
                       elif time.monotonic() - last_update > 120:
                           raise RuntimeError(
-                              "Market feed appears inactive for over two minutes."
+                              "Market feed inactive for over two minutes."
                           )
 
                   print("\n========== STABILITY RESULTS ==========")
-                  print("EURUSD total updates:", received["EURUSD"])
-                  print("EURUSD OTC total updates:", received["EURUSD_otc"])
+                  print(
+                      "EURUSD total updates:",
+                      received["EURUSD"]
+                  )
+                  print(
+                      "EURUSD OTC total updates:",
+                      received["EURUSD_otc"]
+                  )
 
                   if not all(received.values()):
                       raise RuntimeError(
