@@ -1,0 +1,298 @@
+name: Pocket Option Demo Tick Collector
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install SDK
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://github.com/lordralinc/pocket_option.git"
+
+      - name: Collect demo market ticks
+        run: |
+          mkdir -p artifacts
+
+          python - <<'PY'
+          import asyncio
+          import csv
+          import os
+          import time
+          from datetime import datetime, timezone
+
+          from pocket_option import PocketOptionClient
+          from pocket_option.constants import Regions
+          from pocket_option.middlewares import (
+              FixTypesMiddleware,
+              MakeJsonOnMiddleware,
+          )
+          from pocket_option.models import (
+              AuthorizationData,
+              Asset,
+              ChangeAssetRequest,
+          )
+
+          class IntegerTimestampFixMiddleware(FixTypesMiddleware):
+
+              async def on(self, event, data):
+
+                  if event == "updateStream" and data is not None:
+                      fixed = []
+
+                      for item in data:
+                          row = list(item)
+
+                          if (
+                              len(row) >= 3
+                              and isinstance(row[1], int)
+                              and not isinstance(row[1], bool)
+                          ):
+                              row[1] = float(row[1])
+
+                          fixed.append(row)
+
+                      data = fixed
+
+                  return await super().on(event, data)
+
+          session = os.environ.get("PO_SESSION", "")
+          uid = os.environ.get("PO_UID", "")
+
+          if not session or not uid.isdigit():
+              raise RuntimeError("Missing or invalid credentials.")
+
+          if os.environ.get("PO_IS_DEMO") != "1":
+              raise RuntimeError("Demo-only safety check failed.")
+
+          assets = {
+              "EURUSD": Asset.EURUSD,
+              "EURUSD_otc": Asset.EURUSD_otc,
+          }
+
+          counts = {name: 0 for name in assets}
+
+          client = PocketOptionClient(
+              logger=True,
+              middlewares=[
+                  MakeJsonOnMiddleware(),
+                  IntegerTimestampFixMiddleware(),
+              ],
+          )
+
+          csv_file = open(
+              "artifacts/pocket_option_ticks.csv",
+              "w",
+              newline="",
+              encoding="utf-8",
+          )
+
+          writer = csv.writer(csv_file)
+
+          writer.writerow([
+              "asset",
+              "timestamp",
+              "timestamp_utc",
+              "price",
+          ])
+
+          state = {
+              "authenticated": asyncio.Event(),
+              "stop": asyncio.Event(),
+              "last_tick": None,
+          }
+
+          async def keepalive():
+
+              while not state["stop"].is_set():
+
+                  try:
+                      await client.emit.ps()
+                      print("KEEPALIVE SENT")
+                  except Exception as exc:
+                      print("KEEPALIVE ERROR:", type(exc).__name__)
+                      return
+
+                  try:
+                      await asyncio.wait_for(
+                          state["stop"].wait(),
+                          timeout=60,
+                      )
+                  except asyncio.TimeoutError:
+                      pass
+
+          async def main():
+
+              @client.on.connect
+              async def on_connect():
+
+                  print("WEBSOCKET CONNECTED")
+
+                  auth = AuthorizationData.model_validate({
+                      "session": session,
+                      "isDemo": 1,
+                      "uid": int(uid),
+                      "platform": 2,
+                      "isFastHistory": True,
+                      "isOptimized": True,
+                  })
+
+                  await client.emit.auth(auth)
+
+              @client.on.success_auth
+              async def on_auth(data):
+
+                  print("DEMO AUTHENTICATION SUCCESSFUL")
+
+                  state["authenticated"].set()
+
+                  await client.emit.indicator_load()
+                  await client.emit.favorite_load()
+                  await client.emit.price_alert_load()
+
+                  for name, asset in assets.items():
+
+                      await client.emit.subscribe_to_asset(asset)
+
+                      await client.emit.change_asset(
+                          ChangeAssetRequest(
+                              asset=asset,
+                              period=30,
+                          )
+                      )
+
+                      await client.emit.subscribe_for_market_sentiment(
+                          asset
+                      )
+
+                      print("SUBSCRIBED:", name)
+
+              @client.on.update_close_value
+              async def on_price(items):
+
+                  for item in items:
+
+                      name = str(item.asset)
+
+                      if name not in counts:
+                          continue
+
+                      timestamp = float(item.timestamp)
+
+                      utc_time = datetime.fromtimestamp(
+                          timestamp,
+                          tz=timezone.utc,
+                      ).isoformat()
+
+                      writer.writerow([
+                          name,
+                          timestamp,
+                          utc_time,
+                          str(item.value),
+                      ])
+
+                      counts[name] += 1
+                      state["last_tick"] = time.monotonic()
+
+                  csv_file.flush()
+
+              try:
+
+                  print("CONNECTING TO POCKET OPTION DEMO...")
+
+                  await client.connect(Regions.DEMO)
+
+                  await asyncio.wait_for(
+                      state["authenticated"].wait(),
+                      timeout=30,
+                  )
+
+                  keepalive_task = asyncio.create_task(keepalive())
+
+                  try:
+
+                      print("STARTING FIVE-MINUTE TICK COLLECTION...")
+
+                      start = time.monotonic()
+
+                      for minute in range(1, 6):
+
+                          await asyncio.sleep(60)
+
+                          print(f"MINUTE {minute}")
+                          print("EURUSD:", counts["EURUSD"])
+                          print("EURUSD OTC:", counts["EURUSD_otc"])
+
+                          last_tick = state["last_tick"]
+
+                          if last_tick is None:
+                              if time.monotonic() - start >= 120:
+                                  raise RuntimeError(
+                                      "No market ticks received."
+                                  )
+
+                          elif time.monotonic() - last_tick > 120:
+                              raise RuntimeError(
+                                  "Market feed inactive for over two minutes."
+                              )
+
+                      if not all(counts.values()):
+                          raise RuntimeError(
+                              "One or more assets produced no ticks."
+                          )
+
+                      print("TICK COLLECTION COMPLETED.")
+
+                  finally:
+
+                      state["stop"].set()
+                      await keepalive_task
+
+              finally:
+
+                  if client.sio.connected:
+                      await client.disconnect()
+
+                  csv_file.close()
+
+                  print("CONNECTION CLOSED.")
+
+          try:
+              asyncio.run(main())
+          except Exception:
+              csv_file.close()
+              raise
+
+          print("========== COLLECTION SUMMARY ==========")
+          print("EURUSD ticks:", counts["EURUSD"])
+          print("EURUSD OTC ticks:", counts["EURUSD_otc"])
+          print("CSV: artifacts/pocket_option_ticks.csv")
+          PY
+
+      - name: Upload collected market data
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocket-option-demo-ticks
+          path: artifacts/pocket_option_ticks.csv
+          if-no-files-found: error
+          retention-days: 7
