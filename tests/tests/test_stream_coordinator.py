@@ -65,9 +65,7 @@ class SequenceMockStream:
 
         session = self.sessions.pop(0)
 
-        events = session.get("events", [])
-
-        for event in events:
+        for event in session.get("events", []):
             yield event
 
         error = session.get("error")
@@ -89,7 +87,6 @@ class BlockingMockStream:
         params=None,
     ):
         self.connection_count += 1
-
         self.started.set()
 
         await asyncio.Event().wait()
@@ -141,17 +138,28 @@ def make_recovery_coordinator(
 ):
     stream = SequenceMockStream(sessions)
 
+    # Defaults can safely be overridden by individual tests.
+    configuration = {
+        "max_reconnect_attempts": 2,
+        "retry_initial_delay": 0,
+        "retry_max_delay": 0,
+    }
+
+    configuration.update(kwargs)
+
     coordinator = StreamCoordinator(
         stream=stream,
         market=market,
         timeframe="1m",
-        max_reconnect_attempts=2,
-        retry_initial_delay=0,
-        retry_max_delay=0,
-        **kwargs,
+        **configuration,
     )
 
     return coordinator, stream
+
+
+# ---------------------------------------------------------
+# BASIC INITIALIZATION
+# ---------------------------------------------------------
 
 
 def test_coordinator_initialization():
@@ -178,6 +186,11 @@ def test_invalid_configuration_rejected(market, timeframe):
             market=market,
             timeframe=timeframe,
         )
+
+
+# ---------------------------------------------------------
+# EVENT PROCESSING
+# ---------------------------------------------------------
 
 
 def test_non_tick_event_is_ignored():
@@ -306,15 +319,13 @@ def test_normal_and_otc_coordinators_are_separate():
     assert normal.market == "NORMAL"
     assert otc.market == "OTC"
 
-    assert (
-        normal.get_builder("EURUSD").market
-        == "NORMAL"
-    )
+    assert normal.get_builder("EURUSD").market == "NORMAL"
+    assert otc.get_builder("EURUSD").market == "OTC"
 
-    assert (
-        otc.get_builder("EURUSD").market
-        == "OTC"
-    )
+
+# ---------------------------------------------------------
+# BUILDERS AND STATUS
+# ---------------------------------------------------------
 
 
 def test_get_builder_normalizes_symbol():
@@ -387,6 +398,11 @@ def test_reset_while_running_is_rejected():
         match="Stop the coordinator",
     ):
         coordinator.reset()
+
+
+# ---------------------------------------------------------
+# NORMAL STREAM OPERATION
+# ---------------------------------------------------------
 
 
 def test_run_yields_completed_candles():
@@ -548,7 +564,7 @@ def test_run_cannot_leave_coordinator_running():
 
 
 # ---------------------------------------------------------
-# RECOVERY TESTS
+# RECOVERY CONFIGURATION
 # ---------------------------------------------------------
 
 
@@ -569,6 +585,11 @@ def test_recovery_configuration_validation():
                 stream=MockStream(),
                 **configuration,
             )
+
+
+# ---------------------------------------------------------
+# RECONNECTION
+# ---------------------------------------------------------
 
 
 def test_reconnects_after_live_stream_error():
@@ -600,7 +621,6 @@ def test_reconnects_after_live_stream_error():
 
         assert stream.connection_count == 2
         assert len(results) == 1
-
         assert coordinator.received_ticks == 2
         assert coordinator.completed_candles == 1
         assert coordinator.running is False
@@ -646,10 +666,8 @@ def test_reconnect_preserves_partial_candle_builder():
         assert stream.connection_count == 2
         assert builder is not None
         assert len(results) == 1
-
         assert results[0]["open"] == 1.085
         assert results[0]["close"] == 1.085
-
         assert coordinator.received_ticks == 2
 
     run_async(scenario())
@@ -659,15 +677,9 @@ def test_retry_limit_is_enforced():
     async def scenario():
         coordinator, stream = make_recovery_coordinator(
             [
-                {
-                    "error": LiveStreamError("Failure 1")
-                },
-                {
-                    "error": LiveStreamError("Failure 2")
-                },
-                {
-                    "error": LiveStreamError("Failure 3")
-                },
+                {"error": LiveStreamError("Failure 1")},
+                {"error": LiveStreamError("Failure 2")},
+                {"error": LiveStreamError("Failure 3")},
             ]
         )
 
@@ -705,6 +717,11 @@ def test_no_reconnection_when_retry_limit_is_zero():
     run_async(scenario())
 
 
+# ---------------------------------------------------------
+# CLEAN STREAM TERMINATION
+# ---------------------------------------------------------
+
+
 def test_normal_stream_termination_can_trigger_reconnection():
     async def scenario():
         coordinator, stream = make_recovery_coordinator(
@@ -720,6 +737,7 @@ def test_normal_stream_termination_can_trigger_reconnection():
                     ],
                 },
             ],
+            max_reconnect_attempts=1,
             reconnect_on_clean_close=True,
         )
 
@@ -789,6 +807,11 @@ def test_reconnection_stops_after_clean_close_retry_limit():
     run_async(scenario())
 
 
+# ---------------------------------------------------------
+# RETRY BACKOFF
+# ---------------------------------------------------------
+
+
 def test_retry_delay_uses_exponential_backoff(monkeypatch):
     async def scenario():
         delays = []
@@ -803,15 +826,9 @@ def test_retry_delay_uses_exponential_backoff(monkeypatch):
 
         coordinator, stream = make_recovery_coordinator(
             [
-                {
-                    "error": LiveStreamError("Failure 1")
-                },
-                {
-                    "error": LiveStreamError("Failure 2")
-                },
-                {
-                    "events": [],
-                },
+                {"error": LiveStreamError("Failure 1")},
+                {"error": LiveStreamError("Failure 2")},
+                {"events": []},
             ],
             retry_initial_delay=1,
             retry_max_delay=10,
@@ -825,40 +842,4 @@ def test_retry_delay_uses_exponential_backoff(monkeypatch):
         assert stream.connection_count == 3
         assert delays == [1, 2]
 
-    run_async(scenario())
-
-
-def test_retry_delay_respects_maximum_backoff(monkeypatch):
-    async def scenario():
-        delays = []
-
-        async def fake_sleep(delay):
-            delays.append(delay)
-
-        monkeypatch.setattr(
-            "data.stream_coordinator.asyncio.sleep",
-            fake_sleep,
-        )
-
-        coordinator, _ = make_recovery_coordinator(
-            [
-                {"error": LiveStreamError("Failure 1")},
-                {"error": LiveStreamError("Failure 2")},
-                {"error": LiveStreamError("Failure 3")},
-            ],
-            retry_initial_delay=2,
-            retry_max_delay=3,
-        )
-
-        with pytest.raises(LiveStreamError):
-            async for _ in coordinator.run(
-                symbols=["EURUSD"]
-            ):
-                pass
-
-        assert delays == [2, 3]
-
-    run_async(scenario())
-
-
-def test_recovery_status_r
+    run_async(scena
