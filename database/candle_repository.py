@@ -32,7 +32,12 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     select,
+    delete,
+    func,
 )
+
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -168,6 +173,13 @@ class CandleRepository:
 
     VALID_MARKETS = {"NORMAL", "OTC"}
 
+    IDENTITY_COLUMNS = [
+        "symbol",
+        "market",
+        "timeframe",
+        "time",
+    ]
+
     def __init__(
         self,
         database_url: Optional[str] = None,
@@ -211,7 +223,17 @@ class CandleRepository:
             expire_on_commit=False,
         )
 
+        if self.engine.dialect.name not in {
+            "sqlite",
+            "postgresql",
+        }:
+            raise RepositoryError(
+                "Unsupported database dialect. "
+                "Only SQLite and PostgreSQL are supported."
+            )
+
         try:
+
             Base.metadata.create_all(self.engine)
 
         except Exception as exc:
@@ -426,6 +448,84 @@ class CandleRepository:
             "provider": provider.strip().upper()[:50],
         }
 
+    def _insert_candle_if_absent(
+        self,
+        session,
+        candle: dict[str, Any],
+    ) -> tuple[bool, int]:
+
+        """
+        Atomically insert a candle if its identity does not exist.
+
+        Returns:
+            (True, id)  - A new candle was inserted.
+            (False, id) - The candle already existed.
+
+        The database unique constraint and ON CONFLICT handling
+        protect against simultaneous writers.
+        """
+
+        dialect = self.engine.dialect.name
+
+        if dialect == "sqlite":
+
+            statement = sqlite_insert(
+                MarketCandle
+            ).values(**candle)
+
+        elif dialect == "postgresql":
+
+            statement = postgresql_insert(
+                MarketCandle
+            ).values(**candle)
+
+        else:
+
+            raise RepositoryError(
+                "Unsupported database dialect."
+            )
+
+        statement = (
+            statement
+            .on_conflict_do_nothing(
+                index_elements=[
+                    MarketCandle.symbol,
+                    MarketCandle.market,
+                    MarketCandle.timeframe,
+                    MarketCandle.time,
+                ]
+            )
+            .returning(MarketCandle.id)
+        )
+
+        inserted_id = session.execute(
+            statement
+        ).scalar_one_or_none()
+
+        if inserted_id is not None:
+            return True, inserted_id
+
+        existing_statement = select(
+            MarketCandle.id
+        ).where(
+            MarketCandle.symbol == candle["symbol"],
+            MarketCandle.market == candle["market"],
+            MarketCandle.timeframe == candle["timeframe"],
+            MarketCandle.time == candle["time"],
+        )
+
+        existing_id = session.scalar(
+            existing_statement
+        )
+
+        if existing_id is None:
+            raise RepositoryError(
+                "Candle conflict occurred, but the existing "
+                "candle could not be retrieved."
+            )
+
+        return False, existing_id
+
     def save_candle(
         self,
         candle: dict[str, Any],
@@ -433,12 +533,14 @@ class CandleRepository:
     ) -> dict[str, Any]:
 
         try:
+
             normalized = self._normalize_candle(
                 candle,
                 provider,
             )
 
         except (ValueError, TypeError) as exc:
+
             raise RepositoryError(
                 str(exc)
             ) from exc
@@ -447,36 +549,35 @@ class CandleRepository:
 
             with self.Session() as session:
 
-                statement = select(MarketCandle).where(
-                    MarketCandle.symbol == normalized["symbol"],
-                    MarketCandle.market == normalized["market"],
-                    MarketCandle.timeframe == normalized["timeframe"],
-                    MarketCandle.time == normalized["time"],
+                inserted, candle_id = (
+                    self._insert_candle_if_absent(
+                        session,
+                        normalized,
+                    )
                 )
 
-                existing = session.scalar(statement)
+                session.commit()
 
-                if existing is not None:
+                if not inserted:
+
                     return {
                         "status": "DUPLICATE",
-                        "id": existing.id,
-                        "symbol": existing.symbol,
-                        "time": existing.time,
+                        "id": candle_id,
+                        "symbol": normalized["symbol"],
+                        "time": normalized["time"],
                     }
-
-                record = MarketCandle(**normalized)
-
-                session.add(record)
-                session.commit()
 
                 return {
                     "status": "SUCCESS",
-                    "id": record.id,
-                    "symbol": record.symbol,
-                    "market": record.market,
-                    "timeframe": record.timeframe,
-                    "time": record.time,
+                    "id": candle_id,
+                    "symbol": normalized["symbol"],
+                    "market": normalized["market"],
+                    "timeframe": normalized["timeframe"],
+                    "time": normalized["time"],
                 }
+
+        except RepositoryError:
+            raise
 
         except Exception as exc:
 
@@ -499,8 +600,6 @@ class CandleRepository:
                 "Candles must be a list."
             )
 
-        # Validate the entire batch before opening a transaction.
-        # This prevents partial storage when a candle is invalid.
         try:
 
             normalized = [
@@ -509,6 +608,7 @@ class CandleRepository:
             ]
 
         except (ValueError, TypeError) as exc:
+
             raise RepositoryError(
                 str(exc)
             ) from exc
@@ -522,24 +622,18 @@ class CandleRepository:
 
                 for candle in normalized:
 
-                    statement = select(MarketCandle).where(
-                        MarketCandle.symbol == candle["symbol"],
-                        MarketCandle.market == candle["market"],
-                        MarketCandle.timeframe == candle["timeframe"],
-                        MarketCandle.time == candle["time"],
+                    inserted, _ = (
+                        self._insert_candle_if_absent(
+                            session,
+                            candle,
+                        )
                     )
 
-                    existing = session.scalar(statement)
+                    if inserted:
+                        saved += 1
 
-                    if existing is not None:
+                    else:
                         duplicates += 1
-                        continue
-
-                    session.add(
-                        MarketCandle(**candle)
-                    )
-
-                    saved += 1
 
                 session.commit()
 
@@ -549,6 +643,9 @@ class CandleRepository:
                 "duplicates": duplicates,
                 "total": len(normalized),
             }
+
+        except RepositoryError:
+            raise
 
         except Exception as exc:
 
@@ -670,8 +767,6 @@ class CandleRepository:
         timeframe: Optional[str] = None,
     ) -> int:
 
-        from sqlalchemy import func
-
         statement = select(
             func.count(MarketCandle.id)
         )
@@ -716,10 +811,6 @@ class CandleRepository:
         timeframe: Optional[str] = None,
     ) -> int:
 
-        from sqlalchemy import delete
-
-        # Require at least one filter to prevent accidental
-        # deletion of the entire candle database.
         if (
             symbol is None
             and market is None
@@ -739,39 +830,4 @@ class CandleRepository:
             )
 
         if market is not None:
-            market = self._validate_market(market)
-
-            statement = statement.where(
-                MarketCandle.market == market
-            )
-
-        if timeframe is not None:
-            timeframe = self._validate_timeframe(timeframe)
-
-            statement = statement.where(
-                MarketCandle.timeframe == timeframe
-            )
-
-        try:
-
-            with self.Session() as session:
-
-                result = session.execute(statement)
-                session.commit()
-
-                return result.rowcount or 0
-
-        except Exception as exc:
-
-            logger.exception(
-                "Candle deletion failed."
-            )
-
-            raise RepositoryError(
-                "Unable to delete stored candles."
-            ) from exc
-
-    def close(self) -> None:
-
-        if self.engine is not None:
-            self.engine.dispose()
+  
