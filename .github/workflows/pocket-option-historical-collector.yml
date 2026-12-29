@@ -1,0 +1,439 @@
+name: Pocket Option Historical Data Collector
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "How long should the collector run?"
+        required: true
+        default: "60"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+      COLLECTION_MINUTES: ${{ inputs.duration_minutes }}
+      GITHUB_RUN_ID: ${{ github.run_id }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install SDK
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://github.com/lordralinc/pocket_option.git"
+
+      - name: Collect historical demo ticks
+        run: |
+          mkdir -p artifacts/historical
+
+          python - <<'PY'
+          import asyncio
+          import csv
+          import json
+          import math
+          import os
+          import time
+          from datetime import datetime, timezone
+
+          from pocket_option import PocketOptionClient
+          from pocket_option.constants import Regions
+          from pocket_option.middlewares import (
+              FixTypesMiddleware,
+              MakeJsonOnMiddleware,
+          )
+          from pocket_option.models import (
+              AuthorizationData,
+              Asset,
+              ChangeAssetRequest,
+          )
+
+          session = os.environ.get("PO_SESSION", "")
+          uid = os.environ.get("PO_UID", "")
+
+          if not session or not uid.isdigit():
+              raise RuntimeError("Missing or invalid credentials.")
+
+          if os.environ.get("PO_IS_DEMO") != "1":
+              raise RuntimeError("Demo-only safety check failed.")
+
+          duration = int(os.environ.get("COLLECTION_MINUTES", "60"))
+
+          if not 1 <= duration <= 300:
+              raise RuntimeError(
+                  "Duration must be between 1 and 300 minutes."
+              )
+
+          session_id = (
+              datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+              + "_run_"
+              + os.environ.get("GITHUB_RUN_ID", "local")
+          )
+
+          output_dir = f"artifacts/historical/{session_id}"
+          os.makedirs(output_dir, exist_ok=True)
+
+          csv_path = f"{output_dir}/pocket_option_ticks.csv"
+          report_path = f"{output_dir}/data_quality_report.json"
+
+          assets = {
+              "EURUSD": Asset.EURUSD,
+              "EURUSD_otc": Asset.EURUSD_otc,
+          }
+
+          counts = {name: 0 for name in assets}
+          first_ticks = {name: None for name in assets}
+          last_ticks = {name: None for name in assets}
+          last_timestamp = {name: None for name in assets}
+
+          quality = {
+              "invalid_rows": 0,
+              "exact_duplicates": 0,
+              "out_of_order_rows": 0,
+          }
+
+          seen_ticks = set()
+
+          csv_file = open(
+              csv_path,
+              "w",
+              newline="",
+              encoding="utf-8",
+          )
+
+          writer = csv.writer(csv_file)
+
+          writer.writerow([
+              "session_id",
+              "asset",
+              "timestamp",
+              "timestamp_utc",
+              "price",
+          ])
+
+          class IntegerTimestampFixMiddleware(FixTypesMiddleware):
+
+              async def on(self, event, data):
+
+                  if event == "updateStream" and data is not None:
+                      fixed = []
+
+                      for item in data:
+                          row = list(item)
+
+                          if (
+                              len(row) >= 3
+                              and isinstance(row[1], int)
+                              and not isinstance(row[1], bool)
+                          ):
+                              row[1] = float(row[1])
+
+                          fixed.append(row)
+
+                      data = fixed
+
+                  return await super().on(event, data)
+
+          client = PocketOptionClient(
+              logger=True,
+              middlewares=[
+                  MakeJsonOnMiddleware(),
+                  IntegerTimestampFixMiddleware(),
+              ],
+          )
+
+          state = {
+              "authenticated": asyncio.Event(),
+              "stop": asyncio.Event(),
+              "last_tick": {},
+          }
+
+          def record_tick(item):
+
+              name = str(item.asset)
+
+              if name not in assets:
+                  return
+
+              try:
+                  timestamp = float(item.timestamp)
+                  price_text = str(item.value)
+                  price = float(price_text)
+
+                  if (
+                      not math.isfinite(timestamp)
+                      or not math.isfinite(price)
+                      or timestamp <= 0
+                  ):
+                      raise ValueError("Invalid timestamp or price.")
+
+                  utc_time = datetime.fromtimestamp(
+                      timestamp,
+                      tz=timezone.utc,
+                  ).isoformat()
+
+              except (ValueError, TypeError, OverflowError):
+                  quality["invalid_rows"] += 1
+                  return
+
+              key = (name, timestamp, price_text)
+
+              if key in seen_ticks:
+                  quality["exact_duplicates"] += 1
+              else:
+                  seen_ticks.add(key)
+
+              previous = last_timestamp[name]
+
+              if previous is not None and timestamp < previous:
+                  quality["out_of_order_rows"] += 1
+
+              last_timestamp[name] = timestamp
+
+              writer.writerow([
+                  session_id,
+                  name,
+                  timestamp,
+                  utc_time,
+                  price_text,
+              ])
+
+              counts[name] += 1
+              state["last_tick"][name] = time.monotonic()
+
+              if first_ticks[name] is None:
+                  first_ticks[name] = utc_time
+
+              last_ticks[name] = utc_time
+
+          async def keepalive():
+
+              while not state["stop"].is_set():
+
+                  try:
+                      await client.emit.ps()
+                      print("KEEPALIVE SENT")
+                  except Exception as exc:
+                      print("KEEPALIVE ERROR:", type(exc).__name__)
+                      return
+
+                  try:
+                      await asyncio.wait_for(
+                          state["stop"].wait(),
+                          timeout=60,
+                      )
+                  except asyncio.TimeoutError:
+                      pass
+
+          async def main():
+
+              keepalive_task = None
+
+              @client.on.connect
+              async def on_connect():
+
+                  print("WEBSOCKET CONNECTED")
+
+                  auth = AuthorizationData.model_validate({
+                      "session": session,
+                      "isDemo": 1,
+                      "uid": int(uid),
+                      "platform": 2,
+                      "isFastHistory": True,
+                      "isOptimized": True,
+                  })
+
+                  await client.emit.auth(auth)
+
+              @client.on.success_auth
+              async def on_auth(data):
+
+                  print("DEMO AUTHENTICATION SUCCESSFUL")
+
+                  state["authenticated"].set()
+
+                  await client.emit.indicator_load()
+                  await client.emit.favorite_load()
+                  await client.emit.price_alert_load()
+
+                  for name, asset in assets.items():
+
+                      await client.emit.subscribe_to_asset(asset)
+
+                      await client.emit.change_asset(
+                          ChangeAssetRequest(
+                              asset=asset,
+                              period=30,
+                          )
+                      )
+
+                      await client.emit.subscribe_for_market_sentiment(
+                          asset
+                      )
+
+                      print("SUBSCRIBED:", name)
+
+              @client.on.update_close_value
+              async def on_price(items):
+
+                  for item in items:
+                      record_tick(item)
+
+                  csv_file.flush()
+
+              try:
+
+                  print("CONNECTING TO POCKET OPTION DEMO...")
+
+                  await client.connect(Regions.DEMO)
+
+                  await asyncio.wait_for(
+                      state["authenticated"].wait(),
+                      timeout=30,
+                  )
+
+                  keepalive_task = asyncio.create_task(keepalive())
+
+                  print("HISTORICAL COLLECTION STARTED")
+                  print("SESSION:", session_id)
+                  print("DURATION:", duration, "minutes")
+
+                  start = time.monotonic()
+                  next_report = start + 60
+
+                  while time.monotonic() - start < duration * 60:
+
+                      await asyncio.sleep(5)
+
+                      elapsed = time.monotonic() - start
+
+                      for name in assets:
+
+                          last = state["last_tick"].get(name)
+
+                          if last is None and elapsed >= 120:
+                              raise RuntimeError(
+                                  f"No ticks received for {name}."
+                              )
+
+                          if (
+                              last is not None
+                              and time.monotonic() - last > 120
+                          ):
+                              raise RuntimeError(
+                                  f"Feed inactive for {name}."
+                              )
+
+                      if time.monotonic() >= next_report:
+
+                          print("COLLECTION PROGRESS")
+                          print("Elapsed minutes:", round(elapsed / 60, 2))
+                          print("EURUSD:", counts["EURUSD"])
+                          print("EURUSD OTC:", counts["EURUSD_otc"])
+
+                          next_report += 60
+
+                  if not all(counts.values()):
+                      raise RuntimeError(
+                          "One or more assets produced no ticks."
+                      )
+
+                  print("HISTORICAL COLLECTION COMPLETED.")
+
+              finally:
+
+                  state["stop"].set()
+
+                  if keepalive_task is not None:
+                      await keepalive_task
+
+                  if client.sio.connected:
+                      await client.disconnect()
+
+                  print("CONNECTION CLOSED.")
+
+          collection_error = None
+
+          try:
+              asyncio.run(main())
+
+          except Exception as exc:
+              collection_error = (
+                  f"{type(exc).__name__}: {str(exc)}"
+              )
+              print("COLLECTION FAILED:", collection_error)
+
+          finally:
+              csv_file.flush()
+              csv_file.close()
+
+          report = {
+              "project": "SPECTRA-AI",
+              "experiment": "pocket-option-historical-collector",
+              "session_id": session_id,
+              "generated_at_utc": datetime.now(
+                  timezone.utc
+              ).isoformat(),
+              "research_only": True,
+              "trading_enabled": False,
+              "account_mode": "DEMO",
+              "requested_duration_minutes": duration,
+              "assets": list(assets.keys()),
+              "collection_status": (
+                  "FAILED" if collection_error else "COMPLETED"
+              ),
+              "collection_error": collection_error,
+              "tick_summary": {
+                  "total_valid_ticks": sum(counts.values()),
+                  "per_asset": counts,
+                  "first_tick_utc": first_ticks,
+                  "last_tick_utc": last_ticks,
+              },
+              "data_quality": quality,
+              "files": {
+                  "ticks_csv": csv_path,
+                  "quality_report": report_path,
+              },
+              "warnings": [
+                  "Tick count represents feed updates, not exchange volume.",
+                  "OTC and non-OTC assets are stored separately.",
+                  "Duplicate and out-of-order ticks are reported, not silently removed.",
+                  "Historical collection does not establish a profitable trading edge.",
+                  "This collector does not execute trades.",
+              ],
+          }
+
+          with open(report_path, "w", encoding="utf-8") as file:
+              json.dump(report, file, indent=2)
+
+          print("========== COLLECTION SUMMARY ==========")
+          print(json.dumps(report, indent=2))
+
+          if collection_error:
+              raise RuntimeError(collection_error)
+
+          PY
+
+      - name: Upload historical dataset
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pocket-option-historical-${{ github.run_id }}
+          path: artifacts/historical/
+          if-no-files-found: warn
+          retention-days: 30
