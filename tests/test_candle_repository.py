@@ -409,7 +409,7 @@ def test_concurrent_duplicate_writes_are_handled_safely(tmp_path):
 
     barrier = Barrier(2)
 
-    def synchronize_duplicate_checks(
+    def synchronize_insert_attempts(
         connection,
         cursor,
         statement,
@@ -420,7 +420,7 @@ def test_concurrent_duplicate_writes_are_handled_safely(tmp_path):
         normalized_statement = statement.strip().upper()
 
         if (
-            normalized_statement.startswith("SELECT")
+            normalized_statement.startswith("INSERT")
             and "MARKET_CANDLES" in normalized_statement
         ):
             barrier.wait(timeout=10)
@@ -428,13 +428,13 @@ def test_concurrent_duplicate_writes_are_handled_safely(tmp_path):
     event.listen(
         first_repository.engine,
         "before_cursor_execute",
-        synchronize_duplicate_checks,
+        synchronize_insert_attempts,
     )
 
     event.listen(
         second_repository.engine,
         "before_cursor_execute",
-        synchronize_duplicate_checks,
+        synchronize_insert_attempts,
     )
 
     candle = make_candle()
@@ -468,17 +468,24 @@ def test_concurrent_duplicate_writes_are_handled_safely(tmp_path):
         event.remove(
             first_repository.engine,
             "before_cursor_execute",
-            synchronize_duplicate_checks,
+            synchronize_insert_attempts,
         )
 
         event.remove(
             second_repository.engine,
             "before_cursor_execute",
-            synchronize_duplicate_checks,
+            synchronize_insert_attempts,
         )
 
-    try:
-        assert first_repository.count_candles() == 1
-    finally:
         first_repository.close()
         second_repository.close()
+
+    # Both writers must resolve to exactly one stored candle.
+    verification_repository = CandleRepository(
+        database_url=database_url
+    )
+
+    try:
+        assert verification_repository.count_candles() == 1
+    finally:
+        verification_repository.close()
