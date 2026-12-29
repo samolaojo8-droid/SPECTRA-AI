@@ -179,6 +179,7 @@ jobs:
                       not math.isfinite(timestamp)
                       or not math.isfinite(price)
                       or timestamp <= 0
+                      or price <= 0
                   ):
                       raise ValueError("Invalid timestamp or price.")
 
@@ -428,6 +429,33 @@ jobs:
               raise RuntimeError(collection_error)
 
           PY
+
+      - name: Build historical candles
+        run: |
+          shopt -s nullglob
+
+          matches=(artifacts/historical/*_run_${GITHUB_RUN_ID})
+
+          if [ "${#matches[@]}" -ne 1 ]; then
+            echo "Expected exactly one historical session directory."
+            echo "Found: ${#matches[@]}"
+            exit 1
+          fi
+
+          SESSION_DIR="${matches[0]}"
+          INPUT_FILE="${SESSION_DIR}/pocket_option_ticks.csv"
+
+          if [ ! -f "$INPUT_FILE" ]; then
+            echo "Historical tick CSV not found: $INPUT_FILE"
+            exit 1
+          fi
+
+          echo "Building candles from: $INPUT_FILE"
+
+          python scripts/build_candles.py \
+            --input "$INPUT_FILE"
+
+          echo "Historical candle generation completed."
 
       - name: Upload historical dataset
         if: always()
