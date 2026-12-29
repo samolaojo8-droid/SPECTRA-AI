@@ -1,4 +1,4 @@
-import asyncio
+ftimport asyncio
 
 import pytest
 
@@ -844,4 +844,144 @@ def test_retry_delay_uses_exponential_backoff(monkeypatch):
     run_async(scenario())
 
 
-def test_retry_delay_respects_maximum_backoff(monkey
+def test_retry_delay_respects_maximum_backoff(monkeypatch):
+    async def scenario():
+        delays = []
+
+        async def fake_sleep(delay):
+            delays.append(delay)
+
+        monkeypatch.setattr(
+            "data.stream_coordinator.asyncio.sleep",
+            fake_sleep,
+        )
+
+        coordinator, stream = make_recovery_coordinator(
+            [
+                {"error": LiveStreamError("Failure 1")},
+                {"error": LiveStreamError("Failure 2")},
+                {"error": LiveStreamError("Failure 3")},
+                {"events": []},
+            ],
+            retry_initial_delay=2,
+            retry_max_delay=3,
+        )
+
+        async for _ in coordinator.run(
+            symbols=["EURUSD"]
+        ):
+            pass
+
+        assert stream.connection_count == 4
+        assert delays == [2, 3, 3]
+
+    run_async(scenario())
+
+
+# =========================================================
+# RECOVERY STATUS COUNTERS
+# =========================================================
+
+
+def test_recovery_status_counters_are_updated():
+    async def scenario():
+        coordinator, stream = make_recovery_coordinator(
+            [
+                {
+                    "events": [],
+                    "error": LiveStreamError("Connection lost"),
+                },
+                {
+                    "events": [],
+                },
+            ]
+        )
+
+        async for _ in coordinator.run(
+            symbols=["EURUSD"]
+        ):
+            pass
+
+        status = coordinator.get_status()
+
+        assert stream.connection_count == 2
+        assert status["connection_attempts"] == 2
+        assert status["reconnections"] == 1
+        assert status["connection_failures"] == 1
+
+    run_async(scenario())
+
+
+def test_recovery_counters_start_at_zero():
+    coordinator, _ = make_coordinator()
+
+    status = coordinator.get_status()
+
+    assert status["connection_attempts"] == 0
+    assert status["reconnections"] == 0
+    assert status["connection_failures"] == 0
+
+
+def test_failed_reconnections_are_counted():
+    async def scenario():
+        coordinator, stream = make_recovery_coordinator(
+            [
+                {"error": LiveStreamError("Failure 1")},
+                {"error": LiveStreamError("Failure 2")},
+                {"error": LiveStreamError("Failure 3")},
+            ]
+        )
+
+        with pytest.raises(LiveStreamError):
+            async for _ in coordinator.run(
+                symbols=["EURUSD"]
+            ):
+                pass
+
+        status = coordinator.get_status()
+
+        assert stream.connection_count == 3
+        assert status["connection_attempts"] == 3
+        assert status["reconnections"] == 2
+        assert status["connection_failures"] == 3
+
+    run_async(scenario())
+
+
+# =========================================================
+# CANCELLATION
+# =========================================================
+
+
+def test_cancellation_does_not_trigger_reconnection():
+    async def scenario():
+        stream = BlockingMockStream()
+
+        coordinator = StreamCoordinator(
+            stream=stream,
+            market="NORMAL",
+            timeframe="1m",
+            max_reconnect_attempts=2,
+            retry_initial_delay=0,
+            retry_max_delay=0,
+        )
+
+        async def consume():
+            async for _ in coordinator.run(
+                symbols=["EURUSD"]
+            ):
+                pass
+
+        task = asyncio.create_task(consume())
+
+        await stream.started.wait()
+
+        task.cancel()
+
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert stream.connection_count == 1
+        assert coordinator.running is False
+
+    run_async(scenario())
