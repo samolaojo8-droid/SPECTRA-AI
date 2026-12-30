@@ -102,11 +102,20 @@ async def audit_asset(client: MarketDataClient, symbol: str, limit: int) -> dict
 
 
 async def run_audit(limit: int) -> list[dict]:
-    client = MarketDataClient(timeout=45)
+    # A longer timeout plus two bounded retries gives intermittent assets such
+    # as NZDUSD another chance without retrying unsupported SDK symbols.
+    client = MarketDataClient(timeout=120)
     rows = []
     for index, symbol in enumerate(CANDIDATE_ASSETS, start=1):
         print(f"[{index}/{len(CANDIDATE_ASSETS)}] Auditing {symbol} NORMAL...")
         row = await audit_asset(client, symbol, limit)
+        for retry_number in range(1, 3):
+            if row["data_status"] != "DATA_REQUEST_FAILED" or "timed out" not in (row["error"] or "").lower():
+                break
+            delay = 5 * retry_number
+            print(f"  Timeout; retrying {symbol} in {delay}s ({retry_number}/2)...")
+            await asyncio.sleep(delay)
+            row = await audit_asset(client, symbol, limit)
         rows.append(row)
         print(
             f"  SDK={row['sdk_supported']} DATA={row['data_status']} "
