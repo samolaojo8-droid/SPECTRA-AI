@@ -98,6 +98,15 @@ def test_small_sample_is_not_promoted_to_forward_result():
     assert all(item["status"] == "INSUFFICIENT_DECISIVE_SAMPLE" for item in report["experiments"])
 
 
+def test_preliminary_sample_does_not_claim_full_validation():
+    report = run_engine(records(120), minimum=20)
+
+    assert report["method"]["preliminary_minimum_decisive_per_comparison"] == 20
+    assert report["method"]["full_validation_minimum_decisive_per_comparison"] == 100
+    assert report["evidence_level"] == "PRELIMINARY_ONLY_MORE_FUTURE_OBSERVATIONS_REQUIRED"
+    assert all(item["full_validation_sample_met"] is False for item in report["experiments"])
+
+
 def test_payout_reference_is_not_misrepresented_as_actual_payout():
     report = run_engine(records())
 
@@ -108,6 +117,7 @@ def test_payout_reference_is_not_misrepresented_as_actual_payout():
 @pytest.mark.parametrize("kwargs", [
     {"minimum_decisive": 0},
     {"expiry_seconds": 0},
+    {"minimum_decisive": 101},
 ])
 def test_invalid_engine_configuration_is_rejected(kwargs):
     with pytest.raises(ValueError):
