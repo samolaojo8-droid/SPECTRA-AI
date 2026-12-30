@@ -5,6 +5,15 @@ AnalysisPipeline. It never imports or calls order/trading methods.
 """
 import asyncio
 import math
+import sys
+from pathlib import Path
+
+# When this file is executed directly, Python places scripts/ rather than the
+# repository root on sys.path. Add the project root so package imports resolve
+# consistently in GitHub Actions and other direct-script environments.
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
 from data.market_data import MarketDataClient
 
