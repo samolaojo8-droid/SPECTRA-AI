@@ -454,8 +454,6 @@ Data providers:
 NORMAL: OTCHARTS (if enabled)
 OTC: POCKET OPTION DEMO
 
-OTC provider symbol remains subject
-to live subscription verification.
 
 Execution: READ-ONLY
 """
