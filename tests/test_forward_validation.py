@@ -99,7 +99,7 @@ def test_small_sample_is_not_promoted_to_forward_result():
 
 
 def test_preliminary_sample_does_not_claim_full_validation():
-    report = run_engine(records(120), minimum=20)
+    report = run_engine(records(80), minimum=20)
 
     assert report["method"]["preliminary_minimum_decisive_per_comparison"] == 20
     assert report["method"]["full_validation_minimum_decisive_per_comparison"] == 100
