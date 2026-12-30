@@ -143,7 +143,7 @@ class PocketOptionLiveStream:
         queue = asyncio.Queue()
         loop = asyncio.get_running_loop()
         normalizers = {
-            symbol: PocketOptionTickNormalizer(symbol.lower())
+            symbol: PocketOptionTickNormalizer(self.ASSET_MAP[symbol])
             for symbol in normalized_symbols
         }
 
