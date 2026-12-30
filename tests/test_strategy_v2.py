@@ -52,6 +52,5 @@ def test_unknown_strategy_family_is_rejected():
 
 
 def test_insufficient_history_is_rejected():
-    result = build_strategy("trend_pullback").analyze(candles(30), {})
-    assert result["signal"] == "WAIT"
-    assert result["score"] == 0
+    with pytest.raises(ValueError, match="At least 60"):
+        build_strategy("trend_pullback").analyze(candles(30), {})
