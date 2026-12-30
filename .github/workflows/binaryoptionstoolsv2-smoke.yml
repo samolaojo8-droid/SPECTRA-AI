@@ -1,0 +1,122 @@
+name: BinaryOptionsToolsV2 Demo Smoke Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-provider-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install provider
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install BinaryOptionsToolsV2==0.2.18
+
+      - name: Test demo connection and market data
+        env:
+          PO_SSID: ${{ secrets.PO_SSID }}
+        run: |
+          python - <<'PY'
+          import asyncio
+          import os
+          import sys
+
+          from BinaryOptionsToolsV2 import PocketOptionAsync
+
+          async def main():
+              ssid = os.environ.get("PO_SSID")
+
+              if not ssid:
+                  print("FAIL: PO_SSID secret is missing.")
+                  return 1
+
+              client = None
+              subscription = None
+
+              try:
+                  print("Connecting to Pocket Option demo session...")
+
+                  client = PocketOptionAsync(ssid)
+                  await client.wait_for_assets(timeout=45)
+
+                  if not client.is_connected():
+                      print("FAIL: Provider did not connect.")
+                      return 1
+
+                  if not client.is_ssid_valid():
+                      print("FAIL: Session validation failed.")
+                      return 1
+
+                  if not client.is_demo():
+                      print("FAIL: Session is not identified as demo.")
+                      return 1
+
+                  print("PASS: Connected and demo session verified.")
+
+                  asset = "EURUSD_otc"
+
+                  print("Requesting historical candles...")
+                  candles = await client.candles(
+                      asset,
+                      60,
+                      count=3
+                  )
+
+                  if not candles:
+                      print("FAIL: No historical candles returned.")
+                      return 1
+
+                  print(
+                      f"PASS: Received {len(candles)} historical candles."
+                  )
+
+                  print("Testing live candle subscription...")
+                  subscription = await client.subscribe_symbol(asset)
+
+                  update = await asyncio.wait_for(
+                      subscription.__anext__(),
+                      timeout=30
+                  )
+
+                  if not isinstance(update, dict):
+                      print("FAIL: Unexpected live update format.")
+                      return 1
+
+                  print("PASS: Live update received.")
+                  print("Returned field names:", sorted(update.keys()))
+                  print("SMOKE TEST PASSED.")
+                  return 0
+
+              except Exception as exc:
+                  print("FAIL: Provider test encountered an error.")
+                  print("Error type:", type(exc).__name__)
+                  return 1
+
+              finally:
+                  if client is not None:
+                      try:
+                          if subscription is not None:
+                              await client.unsubscribe("EURUSD_otc")
+                      except Exception:
+                          pass
+
+                      try:
+                          await client.shutdown()
+                      except Exception:
+                          pass
+
+          sys.exit(asyncio.run(main()))
+          PY
