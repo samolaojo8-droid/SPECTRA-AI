@@ -612,7 +612,9 @@ async def post_init(application: Application):
                 create_market_stream(
                     repository=repository,
                     market="OTC",
-                    symbol=OTC_PROVIDER_SYMBOL,
+                    # LiveMarketStream appends the OTC suffix when mapping
+                    # the base symbol to the Pocket Option Asset enum.
+                    symbol=OTC_PROVIDER_SYMBOL.removesuffix("_OTC"),
                 )
             )
 
