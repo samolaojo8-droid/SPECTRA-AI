@@ -113,8 +113,8 @@ class MarketDataClient:
         except (TypeError, ValueError, OverflowError) as exc:
             raise MarketDataError("Invalid candle values.") from exc
         values = list(prices.values()) + [volume]
-        if not math.isfinite(timestamp_float) or not all(math.isfinite(v) for v in values):
-            raise MarketDataError("Non-finite candle values.")
+        if not math.isfinite(timestamp_float) or timestamp_float != timestamp or not all(math.isfinite(v) for v in values):
+            raise MarketDataError("Non-finite or non-integral candle values.")
         if timestamp <= 0 or volume < 0:
             raise MarketDataError("Invalid timestamp or volume.")
         if any(value <= 0 for value in prices.values()):
@@ -144,14 +144,21 @@ class MarketDataClient:
     async def _open_client(self):
         self._validate_configuration()
         client = self.client_factory(self.ssid)
-        await client.wait_for_assets(timeout=self.timeout)
-        if not client.is_connected():
-            raise MarketDataError("Pocket Option demo data connection is unavailable.")
-        if not client.is_ssid_valid():
-            raise MarketDataError("Pocket Option demo session is invalid; refresh the demo session.")
-        if not client.is_demo():
-            raise MarketDataError("Refusing market-data access: the connected account is not DEMO.")
-        return client
+        try:
+            await client.wait_for_assets(timeout=self.timeout)
+            if not client.is_connected():
+                raise MarketDataError("Pocket Option demo data connection is unavailable.")
+            if not client.is_ssid_valid():
+                raise MarketDataError("Pocket Option demo session is invalid; refresh the demo session.")
+            if not client.is_demo():
+                raise MarketDataError("Refusing market-data access: the connected account is not DEMO.")
+            return client
+        except Exception:
+            try:
+                await client.shutdown()
+            except Exception:
+                logger.warning("Provider client cleanup failed after initialization error.")
+            raise
 
     async def get_candles(
         self,
