@@ -18,7 +18,8 @@ from config import config
 from engine.analysis_pipeline import AnalysisPipeline
 from data.market_data import MarketDataError
 
-from data.live_stream import LiveMarketStream\nfrom data.pocket_option_live_stream import PocketOptionLiveStream
+from data.live_stream import LiveMarketStream
+from data.pocket_option_live_stream import PocketOptionLiveStream
 from data.stream_coordinator import StreamCoordinator
 from data.persistent_stream import PersistentStream
 from database.candle_repository import CandleRepository
@@ -449,7 +450,9 @@ Status: {otc_status}
 
 Timeframe: {display_timeframe(DEFAULT_TIMEFRAME)}
 
-Data providers:\nNORMAL: OTCHARTS (if enabled)\nOTC: POCKET OPTION DEMO
+Data providers:
+NORMAL: OTCHARTS (if enabled)
+OTC: POCKET OPTION DEMO
 
 OTC provider symbol remains subject
 to live subscription verification.
@@ -535,7 +538,11 @@ def create_market_stream(
     symbol,
 ):
 
-    live_stream = (\n        PocketOptionLiveStream()\n        if str(market).strip().upper() == "OTC"\n        else LiveMarketStream()\n    )
+    live_stream = (
+        PocketOptionLiveStream()
+        if str(market).strip().upper() == "OTC"
+        else LiveMarketStream()
+    )
 
     coordinator = StreamCoordinator(
         stream=live_stream,
