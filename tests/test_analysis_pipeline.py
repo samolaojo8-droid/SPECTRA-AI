@@ -270,3 +270,13 @@ def test_pipeline_never_places_trades():
     assert result["execution"] == "MANUAL_ONLY"
     assert "place_order" not in result
     assert "execute_trade" not in result
+
+
+def test_zero_gap_metadata_does_not_reject_analysis():
+    market_data = make_market_data(
+        gaps={"runs": 0, "missingBars": 0}
+    )
+    pipeline, _, _, _ = make_pipeline(market_data=market_data)
+    result = run_async(pipeline.analyze("EURUSD"))
+    assert result["status"] == "SUCCESS"
+    assert result["signal"] == "BUY"
