@@ -147,7 +147,10 @@ class Backtester:
                 utc=True,
             )
 
-            expiry_results = self.expiration.evaluate_all(
+            # The project’s primary strategy is defined for a one-minute
+            # chart with a one-minute expiration. Evaluate exactly that
+            # horizon; do not create correlated multi-expiry observations.
+            expiry_result = self.expiration.evaluate(
                 candles=expiry_data,
                 signal=decision["signal"],
                 signal_time=pd.to_datetime(
@@ -155,8 +158,10 @@ class Backtester:
                     unit="s",
                     utc=True,
                 ),
+                expiration="1m",
                 candle_seconds=timeframe_seconds,
             )
+            expiry_results = [expiry_result.to_dict()]
 
             for outcome in expiry_results:
 
