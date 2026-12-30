@@ -16,8 +16,8 @@ on:
 jobs:
   test:
     name: Run Python Tests
-
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout Repository
@@ -40,4 +40,4 @@ jobs:
           OTCHARTS_API_KEY: test_key
           TELEGRAM_BOT_TOKEN: test_token
         run: |
-          python -m pytest tests/ -v
+          python -m pytest tests/ -v -x
