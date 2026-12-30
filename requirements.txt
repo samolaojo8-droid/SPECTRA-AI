@@ -1,4 +1,5 @@
 python-telegram-bot[job-queue]>=21.10,<23.0
+BinaryOptionsToolsV2==0.2.18
 
 pandas>=2.2,<4.0
 numpy>=2.0,<3.0
