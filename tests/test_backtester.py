@@ -67,7 +67,7 @@ class FakeStrategy:
 
 
 class FakeExpiration:
-    """Controlled expiration engine for isolated backtester tests."""
+    """Controlled one-minute expiration engine for isolated tests."""
 
     def evaluate(
         self,
@@ -88,7 +88,6 @@ class FakeExpiration:
             exit_price=99,
             result="LOSS",
         )
-
 
 @pytest.fixture
 def backtester():
