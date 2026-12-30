@@ -5,7 +5,6 @@ import math
 import os
 
 from data.candle_builder import CandleBuilder, CandleBuilderError
-from data.market_data import MarketDataClient
 
 
 logger = logging.getLogger("SPECTRA.DATA")
