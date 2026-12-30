@@ -4,6 +4,7 @@ import numpy as np
 from engine.indicators import IndicatorEngine
 from engine.strategy import StrategyEngine
 from engine.expiration import ExpirationEngine
+from research.trade_autopsy import build_trade_snapshot
 
 
 class Backtester:
@@ -176,6 +177,9 @@ class Backtester:
                     "entry_price": outcome["entry_price"],
                     "exit_price": outcome["exit_price"],
                     "status": outcome["status"],
+                    "diagnostics": build_trade_snapshot(
+                        candle_data, indicator_data, decision
+                    ),
                 })
 
         return {
