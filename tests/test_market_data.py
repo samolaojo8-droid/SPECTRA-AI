@@ -168,7 +168,7 @@ def test_historical_candles_use_pocket_option_demo_sdk():
         assert fake.emit.auth_payload.is_demo == 1
         assert fake.emit.history_request.asset == Asset.EURUSD_otc
         assert fake.emit.history_request.period == 60
-        assert fake.emit.history_request.offset == 2
+        assert fake.emit.history_request.offset == 120
         assert fake.emit.history_request.time == 1700001000
         assert fake.shutdown_called
         assert result["provider"] == "pocket-option"
