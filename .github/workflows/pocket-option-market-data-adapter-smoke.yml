@@ -8,6 +8,9 @@ on:
       - '.github/workflows/pocket-option-market-data-adapter-smoke.yml'
       - 'scripts/pocket_option_market_data_adapter_smoke.py'
       - 'data/market_data.py'
+      - 'engine/analysis_pipeline.py'
+      - 'engine/indicators.py'
+      - 'engine/strategy.py'
   workflow_dispatch:
 
 permissions:
@@ -36,7 +39,7 @@ jobs:
       - name: Install adapter dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "pocket-option==0.4.0"
+          python -m pip install "pocket-option==0.4.0" "pandas>=2.2,<4.0" "numpy>=2.0,<3.0"
 
-      - name: Exercise SPECTRA MarketDataClient against Pocket Option DEMO
+      - name: Exercise Pocket Option DEMO through SPECTRA's full analysis pipeline
         run: python scripts/pocket_option_market_data_adapter_smoke.py
