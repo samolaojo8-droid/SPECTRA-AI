@@ -41,14 +41,14 @@ logger = logging.getLogger("SPECTRA-AI")
 # CONFIGURATION
 # ============================================================
 
-DEFAULT_SYMBOL = os.getenv(
-    "DEFAULT_SYMBOL",
-    "EURUSD",
-).strip().upper()
-
 DEFAULT_MARKET = os.getenv(
     "DEFAULT_MARKET",
-    "NORMAL",
+    "OTC",
+).strip().upper()
+
+DEFAULT_SYMBOL = os.getenv(
+    "DEFAULT_SYMBOL",
+    "EURUSD_OTC" if DEFAULT_MARKET == "OTC" else "EURUSD",
 ).strip().upper()
 
 NORMAL_SYMBOL = os.getenv(
