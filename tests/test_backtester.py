@@ -447,6 +447,7 @@ def test_records_contain_required_fields(backtester):
         "entry_price",
         "exit_price",
         "status",
+        "diagnostics",
     }
 
     for record in result["results"]:
