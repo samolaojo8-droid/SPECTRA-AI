@@ -6,6 +6,7 @@ on:
       - main
       - master
       - sprint4-dev
+      - "integration/**"
   pull_request:
     branches:
       - main
@@ -26,7 +27,7 @@ jobs:
       - name: Set Up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.13"
           cache: "pip"
 
       - name: Install Dependencies
@@ -37,7 +38,6 @@ jobs:
       - name: Run Test Suite
         env:
           APP_ENV: testing
-          OTCHARTS_API_KEY: test_key
           TELEGRAM_BOT_TOKEN: test_token
         run: |
           python -m pytest tests/ -v -x

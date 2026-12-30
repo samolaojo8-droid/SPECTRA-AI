@@ -1,0 +1,47 @@
+name: Pocket Option Market Data Adapter Smoke Test
+
+on:
+  push:
+    branches:
+      - integration/binaryoptionstoolsv2
+    paths:
+      - '.github/workflows/pocket-option-market-data-adapter-smoke.yml'
+      - 'scripts/pocket_option_market_data_adapter_smoke.py'
+      - 'data/market_data.py'
+      - 'engine/analysis_pipeline.py'
+      - 'engine/indicators.py'
+      - 'engine/strategy.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  adapter-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/binaryoptionstoolsv2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install adapter dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -c "import numpy, pandas; print('NumPy:', numpy.__version__); print('pandas:', pandas.__version__)"
+          python -c "from engine.analysis_pipeline import AnalysisPipeline; print('AnalysisPipeline import: PASS')"
+
+      - name: Exercise Pocket Option DEMO through SPECTRA's full analysis pipeline
+        run: python scripts/pocket_option_market_data_adapter_smoke.py

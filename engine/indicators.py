@@ -6,10 +6,13 @@ class IndicatorEngine:
 
     @staticmethod
     def validate_candles(candles):
-        if not candles or len(candles) < 60:
+        if candles is None:
             raise ValueError("At least 60 candles are required.")
 
         df = pd.DataFrame(candles)
+
+        if df.empty or len(df) < 60:
+            raise ValueError("At least 60 candles are required.")
 
         required = ["open", "high", "low", "close"]
 

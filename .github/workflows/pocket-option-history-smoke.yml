@@ -1,0 +1,39 @@
+name: Pocket Option Historical API Smoke Test
+
+on:
+  push:
+    branches:
+      - integration/binaryoptionstoolsv2
+    paths:
+      - '.github/workflows/pocket-option-history-smoke.yml'
+      - 'scripts/pocket_option_history_smoke.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  history-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Pocket Option SDK
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "git+https://github.com/lordralinc/pocket_option.git"
+
+      - name: Verify historical candle request on DEMO
+        run: python scripts/pocket_option_history_smoke.py

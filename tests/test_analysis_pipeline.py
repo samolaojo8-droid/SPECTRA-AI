@@ -35,7 +35,7 @@ def make_market_data(candles=None, gaps=None):
         "symbol": "EURUSD",
         "market": "NORMAL",
         "timeframe": "1m",
-        "provider": "OTCHARTS",
+        "provider": "pocket-option",
         "retrieved_at": "2026-12-27T00:00:00+00:00",
         "candles": candles,
         "count": len(candles),
@@ -256,7 +256,7 @@ def test_pipeline_returns_market_metadata():
     assert result["symbol"] == "EURUSD"
     assert result["market"] == "NORMAL"
     assert result["timeframe"] == "1m"
-    assert result["provider"] == "OTCHARTS"
+    assert result["provider"] == "pocket-option"
     assert result["candles_analyzed"] == 100
 
 
@@ -270,3 +270,13 @@ def test_pipeline_never_places_trades():
     assert result["execution"] == "MANUAL_ONLY"
     assert "place_order" not in result
     assert "execute_trade" not in result
+
+
+def test_zero_gap_metadata_does_not_reject_analysis():
+    market_data = make_market_data(
+        gaps={"runs": 0, "missingBars": 0}
+    )
+    pipeline, _, _, _ = make_pipeline(market_data=market_data)
+    result = run_async(pipeline.analyze("EURUSD"))
+    assert result["status"] == "SUCCESS"
+    assert result["signal"] == "BUY"

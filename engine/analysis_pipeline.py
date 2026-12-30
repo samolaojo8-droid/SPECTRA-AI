@@ -56,8 +56,19 @@ class AnalysisPipeline:
                     "Insufficient candles for analysis."
                 )
 
-            # STEP 3: Reject incomplete market history
-            if market_data.get("gaps"):
+            # STEP 3: Reject incomplete market history.
+            # The provider reports gap metadata as a dictionary even when
+            # there are zero gaps; an empty-gap dictionary is not a rejection.
+            gaps = market_data.get("gaps") or {}
+            if isinstance(gaps, dict):
+                has_gaps = (
+                    int(gaps.get("runs", 0)) > 0
+                    or int(gaps.get("missingBars", 0)) > 0
+                )
+            else:
+                has_gaps = bool(gaps)
+
+            if has_gaps:
                 return self._rejected_result(
                     market_data,
                     "Missing candles detected in market data.",

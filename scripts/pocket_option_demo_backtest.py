@@ -1,0 +1,267 @@
+"""Run a read-only Pocket Option DEMO historical backtest.
+
+Historical data is paginated because Pocket Option may return fewer candles
+than requested in a single history response. No order/execution API is used.
+"""
+import argparse
+import asyncio
+import csv
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from data.market_data import MarketDataClient
+from engine.backtester import Backtester
+from research.reporting import ResearchReporter
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Pocket Option DEMO historical signal-quality research."
+    )
+    parser.add_argument("--symbol", default="EURUSD")
+    parser.add_argument("--market", choices=("OTC", "NORMAL"), default="OTC")
+    parser.add_argument("--timeframe", choices=("1m",), default="1m")
+    parser.add_argument("--limit", type=int, default=5000)
+    parser.add_argument("--output-dir", type=Path, default=Path("artifacts/demo-backtest"))
+    return parser.parse_args()
+
+
+def validate_demo_environment():
+    if not os.getenv("PO_SESSION", "").strip():
+        raise RuntimeError("PO_SESSION is not configured.")
+    if not os.getenv("PO_UID", "").strip().isdigit():
+        raise RuntimeError("PO_UID is missing or invalid.")
+    if os.getenv("PO_IS_DEMO") != "1":
+        raise RuntimeError("Refusing to run: PO_IS_DEMO must equal 1.")
+
+
+def write_candles(path, candles):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = ["time", "open", "high", "low", "close", "volume"]
+    with path.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(file, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(candles)
+
+
+async def fetch_paginated_candles(client, symbol, market, timeframe, limit):
+    """Fetch older pages until the requested count is reached.
+
+    The SDK's history endpoint can cap a single response (the previous run
+    returned 150 of 5,000 requested candles). The 'before' cursor moves to
+    just before the oldest candle in each page. Repeated/non-advancing pages
+    are rejected rather than silently backtesting a partial sample.
+    """
+    collected = {}
+    cursor = None
+    page_number = 0
+    max_pages = min(100, (limit + 49) // 50 + 2)
+
+    while len(collected) < limit and page_number < max_pages:
+        remaining = limit - len(collected)
+        page_number += 1
+        print(
+            f"Fetching historical page {page_number}; "
+            f"need {remaining} more candles..."
+        )
+
+        response = await client.get_candles(
+            symbol=symbol,
+            market=market,
+            timeframe=timeframe,
+            limit=remaining,
+            before=cursor,
+        )
+        if response.get("status") != "SUCCESS":
+            raise RuntimeError(f"Historical page {page_number} did not succeed.")
+        if response.get("provider") != "pocket-option":
+            raise RuntimeError("Unexpected historical data provider.")
+
+        page = response.get("candles")
+        if not isinstance(page, list) or not page:
+            break
+
+        new_rows = 0
+        for candle in page:
+            timestamp = int(candle["time"])
+            if cursor is None or timestamp < cursor + 1:
+                if timestamp not in collected:
+                    collected[timestamp] = candle
+                    new_rows += 1
+
+        oldest_page_time = min(int(row["time"]) for row in page)
+        print(
+            f"Page {page_number}: received {len(page)}, "
+            f"new {new_rows}, unique total {len(collected)}."
+        )
+
+        if new_rows == 0:
+            print("Pagination stopped: provider returned no older unseen candles.")
+            break
+
+        next_cursor = oldest_page_time - 1
+        if cursor is not None and next_cursor >= cursor:
+            raise RuntimeError("Historical pagination cursor did not move backwards.")
+        cursor = next_cursor
+
+    candles = sorted(collected.values(), key=lambda row: int(row["time"]))
+    if len(candles) < limit:
+        raise RuntimeError(
+            f"Historical sample incomplete: requested {limit}, received "
+            f"{len(candles)} unique candles across {page_number} pages. "
+            "Refusing to run a smaller backtest."
+        )
+
+    # Keep exactly the most recent requested sample, in ascending time order.
+    candles = candles[-limit:]
+    gaps = client._detect_gaps(candles, 60)
+    return {
+        "status": "SUCCESS",
+        "provider": "pocket-option",
+        "symbol": symbol.upper(),
+        "market": market,
+        "timeframe": timeframe,
+        "timeframe_seconds": 60,
+        "count": len(candles),
+        "candles": candles,
+        "gaps": gaps,
+        "pages_fetched": page_number,
+    }
+
+
+async def main():
+    args = parse_args()
+    validate_demo_environment()
+
+    if not 100 <= args.limit <= 5000:
+        raise ValueError("--limit must be between 100 and 5000.")
+
+    print("SPECTRA-AI DEMO HISTORICAL BACKTEST")
+    print("Provider: Pocket Option")
+    print("Account mode: DEMO")
+    print("Market:", args.market)
+    print("Symbol:", args.symbol)
+    print("Timeframe:", args.timeframe)
+    print("Requested candles:", args.limit)
+    print("Execution: DISABLED / MANUAL_ONLY")
+
+    market_client = MarketDataClient(timeout=120)
+    market_data = await fetch_paginated_candles(
+        client=market_client,
+        symbol=args.symbol,
+        market=args.market,
+        timeframe=args.timeframe,
+        limit=args.limit,
+    )
+
+    candles = market_data["candles"]
+    gaps = market_data["gaps"]
+    if gaps["runs"] or gaps["missingBars"]:
+        raise RuntimeError(
+            "Combined historical sample contains gaps; refusing to backtest "
+            f"({gaps['runs']} gap runs, {gaps['missingBars']} missing bars)."
+        )
+
+    timestamp_bytes = json.dumps(
+        candles, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    dataset_sha256 = hashlib.sha256(timestamp_bytes).hexdigest()
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    write_candles(args.output_dir / "candles.csv", candles)
+
+    market_data.update({
+        "retrieved_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc
+        ).isoformat(),
+        "dataset_sha256": dataset_sha256,
+        "execution": "MANUAL_ONLY",
+    })
+    with (args.output_dir / "source_data.json").open(
+        "w", encoding="utf-8"
+    ) as file:
+        json.dump(market_data, file, indent=2)
+
+    print("Historical candles received:", len(candles))
+    print("Historical pages fetched:", market_data["pages_fetched"])
+    print("Data gaps:", gaps)
+    print("Dataset SHA256:", dataset_sha256)
+    print("Running historical walk-forward backtest...")
+
+    backtester = Backtester(minimum_history=60, minimum_score=80)
+    result = backtester.run(
+        candles=candles,
+        symbol=args.symbol.upper(),
+        market=args.market,
+        timeframe_seconds=market_data["timeframe_seconds"],
+    )
+
+    records = result["results"]
+    for record in records:
+        record["timeframe"] = args.timeframe
+
+    metadata = {
+        "provider": "pocket-option",
+        "account_mode": "DEMO",
+        "research_only": True,
+        "trading_enabled": False,
+        "execution": "MANUAL_ONLY",
+        "symbol": args.symbol.upper(),
+        "market": args.market,
+        "timeframe": args.timeframe,
+        "timeframe_seconds": market_data["timeframe_seconds"],
+        "candles_requested": args.limit,
+        "candles_received": len(candles),
+        "pages_fetched": market_data["pages_fetched"],
+        "dataset_sha256": dataset_sha256,
+        "data_gaps": gaps,
+        "minimum_signal_score": 80,
+        "minimum_history": 60,
+        "backtest_method": "walk-forward; indicators and strategy see only candles available at each decision",
+        "entry_assumption": "next candle open",
+        "expiry_assumption": "exact candle close; no interpolation",
+        "limitations": [
+            "Historical candle backtest is not a live forward test.",
+            "Binary-option payout, spread, execution latency and settlement rules are not modelled.",
+            "A 30-second expiry cannot be evaluated reliably from one-minute candles.",
+            "The statistical confidence interval does not correct for strategy selection or market-regime bias.",
+            "Outcomes across different expirations from one signal are not independent observations.",
+        ],
+    }
+
+    reporter = ResearchReporter(
+        output_dir=str(args.output_dir / "reports"),
+        minimum_trades=100,
+    )
+    report = reporter.generate(
+        records=records,
+        experiment_name=f"pocket_option_demo_{args.symbol}_{args.market}_{args.timeframe}",
+        metadata=metadata,
+    )
+
+    print("BACKTEST COMPLETE")
+    print("Candles tested:", result["candles_tested"])
+    print("Signals generated:", result["signals_generated"])
+    print("Outcome records:", report["total_records"])
+    print("Research validation:", report["validation"]["status"])
+    print("Decisive sample size:", report["validation"]["sample_size"])
+    print("Minimum sample required:", report["validation"]["minimum_required"])
+    print("Win rate:", report["validation"]["win_rate_percent"])
+    print("95% Wilson interval:", report["validation"]["confidence_interval_95"])
+    print("Report JSON:", report["json_file"])
+    print("Report CSV:", report["csv_file"])
+    print("Raw candles:", args.output_dir / "candles.csv")
+    print("Research only: true")
+    print("Trading enabled: false")
+    print("No orders were placed.")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

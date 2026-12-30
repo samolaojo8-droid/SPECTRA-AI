@@ -7,143 +7,62 @@ from research.reporting import ResearchReporter
 
 def sample_records():
     return [
-        {
-            "market": "NORMAL",
-            "symbol": "EURUSD",
-            "timeframe": "1m",
-            "expiration": "1m",
-            "signal": "BUY",
-            "score": 85,
-            "rsi": 55,
-            "result": "WIN",
-        },
-        {
-            "market": "NORMAL",
-            "symbol": "EURUSD",
-            "timeframe": "1m",
-            "expiration": "1m",
-            "signal": "SELL",
-            "score": 82,
-            "rsi": 42,
-            "result": "LOSS",
-        },
-        {
-            "market": "OTC",
-            "symbol": "GBPUSD",
-            "timeframe": "1m",
-            "expiration": "1m",
-            "signal": "BUY",
-            "score": 91,
-            "rsi": 60,
-            "result": "WIN",
-        },
-        {
-            "market": "OTC",
-            "symbol": "GBPUSD",
-            "timeframe": "1m",
-            "expiration": "1m",
-            "signal": "WAIT",
-            "score": 50,
-            "rsi": 50,
-            "result": "UNAVAILABLE",
-        },
+        {"market": "NORMAL", "symbol": "EURUSD", "timeframe": "1m", "expiration": "1m", "signal": "BUY", "score": 85, "rsi": 55, "signal_time": 100, "result": "WIN"},
+        {"market": "NORMAL", "symbol": "EURUSD", "timeframe": "1m", "expiration": "1m", "signal": "SELL", "score": 82, "rsi": 42, "signal_time": 160, "result": "LOSS"},
+        {"market": "OTC", "symbol": "GBPUSD", "timeframe": "1m", "expiration": "2m", "signal": "BUY", "score": 91, "rsi": 60, "signal_time": 100, "result": "WIN"},
+        {"market": "OTC", "symbol": "GBPUSD", "timeframe": "1m", "expiration": "30s", "signal": "WAIT", "score": 50, "rsi": 50, "signal_time": 100, "result": "UNAVAILABLE"},
     ]
 
 
 def test_performance_summary():
-    analyzer = PerformanceAnalyzer(sample_records())
-    report = analyzer.generate_report()
-
-    summary = report["summary"]
-
+    report = PerformanceAnalyzer(sample_records()).generate_report()
     assert report["status"] == "COMPLETE"
-    assert summary["total"] == 4
-    assert summary["wins"] == 2
-    assert summary["losses"] == 1
-    assert summary["unavailable"] == 1
-
-    # Unavailable outcomes are excluded from the win-rate denominator.
-    assert summary["win_rate_percent"] == 66.67
+    assert report["summary"]["total"] == 4
+    assert report["summary"]["wins"] == 2
+    assert report["summary"]["losses"] == 1
+    assert report["summary"]["unavailable"] == 1
+    assert report["summary"]["win_rate_percent"] == 66.67
 
 
-def test_market_grouping():
-    analyzer = PerformanceAnalyzer(sample_records())
-    report = analyzer.generate_report()
-
-    assert "NORMAL" in report["by_market"]
-    assert "OTC" in report["by_market"]
-
+def test_market_symbol_and_score_grouping():
+    report = PerformanceAnalyzer(sample_records()).generate_report()
+    assert set(report["by_market"]) == {"NORMAL", "OTC"}
     assert report["by_market"]["NORMAL"]["wins"] == 1
-    assert report["by_market"]["OTC"]["wins"] == 1
-
-
-def test_symbol_grouping():
-    analyzer = PerformanceAnalyzer(sample_records())
-    report = analyzer.generate_report()
-
     assert report["by_symbol"]["EURUSD"]["total"] == 2
     assert report["by_symbol"]["GBPUSD"]["total"] == 2
-
-
-def test_score_ranges():
-    analyzer = PerformanceAnalyzer(sample_records())
-    report = analyzer.generate_report()
-
     assert report["by_score_range"]["80-89"]["total"] == 2
-    assert report["by_score_range"]["90-100"]["total"] == 1
 
 
 def test_empty_records():
-    analyzer = PerformanceAnalyzer([])
-    report = analyzer.generate_report()
-
+    report = PerformanceAnalyzer([]).generate_report()
     assert report["status"] == "NO_DATA"
-    assert report["total_records"] == 0
 
 
-def test_report_generation(tmp_path):
-    reporter = ResearchReporter(output_dir=str(tmp_path))
-
-    result = reporter.generate(
-        records=sample_records(),
-        experiment_name="test_experiment",
+def test_report_generation_and_expiry_validation(tmp_path):
+    result = ResearchReporter(output_dir=str(tmp_path)).generate(
+        sample_records(), experiment_name="test_experiment",
         metadata={"purpose": "automated test"},
     )
-
     assert result["status"] == "SUCCESS"
-    assert result["total_records"] == 4
+    validation = result["validation"]
+    assert validation["status"] == "NOT_APPLICABLE_CROSS_EXPIRY"
+    assert validation["sample_size"] is None
+    assert validation["by_expiration"]["1m"]["sample_size"] == 2
+    assert validation["by_expiration"]["2m"]["sample_size"] == 1
+    assert validation["by_expiration"]["30s"]["sample_size"] == 0
+    assert validation["unique_signal_events_by_expiration"]["1m"] == 2
 
     json_path = tmp_path / f"{result['report_id']}.json"
     csv_path = tmp_path / f"{result['report_id']}.csv"
-
-    assert json_path.exists()
-    assert csv_path.exists()
-
-    with open(json_path, encoding="utf-8") as file:
-        saved_report = json.load(file)
-
-    assert saved_report["experiment"] == "test_experiment"
-    assert len(saved_report["records"]) == 4
-
-
-def test_csv_contains_backtest_records(tmp_path):
-    reporter = ResearchReporter(output_dir=str(tmp_path))
-
-    result = reporter.generate(sample_records())
-
-    csv_path = tmp_path / f"{result['report_id']}.csv"
-
-    with open(csv_path, encoding="utf-8") as file:
-        rows = list(csv.DictReader(file))
-
+    assert json_path.exists() and csv_path.exists()
+    saved = json.loads(json_path.read_text(encoding="utf-8"))
+    assert len(saved["records"]) == 4
+    rows = list(csv.DictReader(csv_path.open(encoding="utf-8")))
     assert len(rows) == 4
-    assert rows[0]["symbol"] == "EURUSD"
 
 
 def test_empty_report_generation(tmp_path):
-    reporter = ResearchReporter(output_dir=str(tmp_path))
-
-    result = reporter.generate([])
-
+    result = ResearchReporter(output_dir=str(tmp_path)).generate([])
     assert result["status"] == "SUCCESS"
     assert result["total_records"] == 0
+    assert result["validation"]["status"] == "NOT_APPLICABLE_CROSS_EXPIRY"

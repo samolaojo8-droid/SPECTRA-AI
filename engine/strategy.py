@@ -204,13 +204,24 @@ class StrategyEngine:
     @classmethod
     def analyze(cls, candles, indicators):
 
-        if not isinstance(candles, list) or len(candles) < 60:
+        # The analysis pipeline supplies a DataFrame, while research and
+        # backtest callers may supply a list of candle dictionaries.
+        # Normalize both supported inputs before checking history length.
+        if isinstance(candles, pd.DataFrame):
+            df = candles.copy()
+        elif isinstance(candles, list):
+            df = pd.DataFrame(candles)
+        else:
+            return cls._result(
+                "NO TRADE", 0,
+                ["INVALID_CANDLE_INPUT"], {}
+            )
+
+        if len(df) < 60:
             return cls._result(
                 "NO TRADE", 0,
                 ["INSUFFICIENT_CANDLE_HISTORY"], {}
             )
-
-        df = pd.DataFrame(candles)
 
         required = ["open", "high", "low", "close"]
 

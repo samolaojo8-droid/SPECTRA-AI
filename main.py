@@ -449,10 +449,9 @@ Status: {otc_status}
 
 Timeframe: {display_timeframe(DEFAULT_TIMEFRAME)}
 
-Data provider: OTCHARTS
+Data provider: Pocket Option SDK
 
-OTC provider symbol remains subject
-to live subscription verification.
+OTC demo candle subscription verified.
 
 Execution: READ-ONLY
 """
@@ -605,7 +604,7 @@ async def post_init(application: Application):
         if config.OTC_MARKET_ENABLED:
 
             logger.warning(
-                "OTC provider symbol %s is provisional.",
+                "OTC demo provider symbol configured: %s.",
                 OTC_PROVIDER_SYMBOL,
             )
 
@@ -613,7 +612,9 @@ async def post_init(application: Application):
                 create_market_stream(
                     repository=repository,
                     market="OTC",
-                    symbol=OTC_PROVIDER_SYMBOL,
+                    # LiveMarketStream appends the OTC suffix when mapping
+                    # the base symbol to the Pocket Option Asset enum.
+                    symbol=OTC_PROVIDER_SYMBOL.removesuffix("_OTC"),
                 )
             )
 
