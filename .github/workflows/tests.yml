@@ -37,7 +37,6 @@ jobs:
       - name: Run Test Suite
         env:
           APP_ENV: testing
-          OTCHARTS_API_KEY: test_key
           TELEGRAM_BOT_TOKEN: test_token
         run: |
           python -m pytest tests/ -v -x
