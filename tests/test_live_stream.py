@@ -5,54 +5,58 @@ import pytest
 from data.live_stream import LiveMarketStream, LiveStreamError
 
 
-def row(timestamp=1700000000, closed=True):
-    return {
-        "time": timestamp,
-        "open": 1.100,
-        "high": 1.102,
-        "low": 1.099,
-        "close": 1.101,
-        "volume": 10,
-        "is_closed": closed,
-    }
+class EventGroup:
+    def __init__(self):
+        self.handlers = {}
+
+    def __getattr__(self, name):
+        def register(callback):
+            self.handlers[name] = callback
+            return callback
+        return register
 
 
 class FakeClient:
-    def __init__(self, demo=True, connected=True, valid=True):
-        self.demo = demo
-        self.connected = connected
-        self.valid = valid
-        self.assets = []
-        self.unsubscribed = []
-        self.shutdown_called = False
+    def __init__(self, updates=None, disconnect_after_auth=False):
+        self.on = EventGroup()
+        self.emit = self
+        self.updates = updates or []
+        self.disconnect_after_auth = disconnect_after_auth
+        self.subscribed = []
+        self.disconnected = False
 
-    async def wait_for_assets(self, timeout):
-        self.timeout = timeout
+    async def connect(self, region):
+        assert region == "DEMO"
+        await self.on.handlers["connect"]()
 
-    def is_connected(self):
-        return self.connected
+    async def auth(self, authorization):
+        assert authorization.isDemo == 1
+        await self.on.handlers["success_auth"]({})
+        if self.updates:
+            await self.on.handlers["update_close_value"](self.updates)
+        if self.disconnect_after_auth:
+            await self.on.handlers["disconnect"]()
 
-    def is_ssid_valid(self):
-        return self.valid
+    async def subscribe_to_asset(self, asset):
+        self.subscribed.append(str(getattr(asset, "value", asset)))
 
-    def is_demo(self):
-        return self.demo
-
-    async def subscribe_symbol(self, asset):
-        self.assets.append(asset)
-        async def updates():
-            yield row()
-        return updates()
-
-    async def unsubscribe(self, asset):
-        self.unsubscribed.append(asset)
-
-    async def shutdown(self):
-        self.shutdown_called = True
+    async def disconnect(self):
+        self.disconnected = True
 
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def configured_stream(monkeypatch, fake, **kwargs):
+    monkeypatch.setenv("PO_SESSION", "demo-session")
+    monkeypatch.setenv("PO_UID", "123456")
+    monkeypatch.setenv("PO_IS_DEMO", "1")
+    return LiveMarketStream(
+        timeout=1,
+        client_factory=lambda: fake,
+        **kwargs,
+    )
 
 
 def test_stream_initialization_and_normalization():
@@ -68,10 +72,29 @@ def test_invalid_timeout(timeout):
         LiveMarketStream(timeout=timeout)
 
 
-def test_missing_ssid_rejected():
+def test_missing_session_rejected(monkeypatch):
     async def scenario():
-        stream = LiveMarketStream(ssid="")
-        with pytest.raises(LiveStreamError, match="PO_SSID"):
+        monkeypatch.setenv("PO_SESSION", "")
+        monkeypatch.setenv("PO_UID", "123456")
+        monkeypatch.setenv("PO_IS_DEMO", "1")
+        stream = LiveMarketStream()
+        with pytest.raises(LiveStreamError, match="PO_SESSION"):
+            async for _ in stream.connect(["EURUSD"]):
+                pass
+    run(scenario())
+
+
+@pytest.mark.parametrize("name,value", [
+    ("PO_UID", ""), ("PO_UID", "not-numeric"), ("PO_IS_DEMO", "0"),
+])
+def test_invalid_or_non_demo_credentials_rejected(monkeypatch, name, value):
+    async def scenario():
+        monkeypatch.setenv("PO_SESSION", "demo-session")
+        monkeypatch.setenv("PO_UID", "123456")
+        monkeypatch.setenv("PO_IS_DEMO", "1")
+        monkeypatch.setenv(name, value)
+        stream = LiveMarketStream()
+        with pytest.raises(LiveStreamError):
             async for _ in stream.connect(["EURUSD"]):
                 pass
     run(scenario())
@@ -86,95 +109,99 @@ def test_invalid_market_and_symbols_rejected():
         LiveMarketStream._normalize_symbols(["EURUSD", ""])
 
 
-def test_only_provider_confirmed_closed_candles_are_emitted():
+def test_tick_updates_are_built_into_completed_candles(monkeypatch):
+    async def scenario():
+        fake = FakeClient(updates=[
+            {"asset": "EURUSD", "timestamp": 1700000001, "value": 1.1000},
+            {"asset": "EURUSD", "timestamp": 1700000020, "value": 1.1010},
+            {"asset": "EURUSD", "timestamp": 1700000061, "value": 1.1020},
+        ])
+        stream = configured_stream(monkeypatch, fake)
+        generator = stream.connect(["EURUSD"], market="NORMAL", params={"timeframe": "1m"})
+        candle = await anext(generator)
+        assert candle["event"] == "candle"
+        assert candle["provider"] == "pocket-option"
+        assert candle["symbol"] == "EURUSD"
+        assert candle["market"] == "NORMAL"
+        assert candle["timeframe"] == "1m"
+        assert candle["complete"] is True
+        assert candle["open"] == 1.1
+        assert candle["high"] == 1.101
+        assert candle["close"] == 1.101
+        assert candle["volume"] == 2
+        assert fake.subscribed == ["EURUSD"]
+        await generator.aclose()
+        assert fake.disconnected
+    run(scenario())
+
+
+def test_otc_asset_is_subscribed_and_mapped(monkeypatch):
+    async def scenario():
+        fake = FakeClient(updates=[
+            {"asset": "EURUSD_otc", "timestamp": 1700000001, "value": 1.2},
+            {"asset": "EURUSD_otc", "timestamp": 1700000061, "value": 1.3},
+        ])
+        stream = configured_stream(monkeypatch, fake)
+        generator = stream.connect(["EURUSD"], market="OTC")
+        candle = await anext(generator)
+        assert candle["market"] == "OTC"
+        assert candle["symbol"] == "EURUSD"
+        assert fake.subscribed == ["EURUSD_otc"]
+        await generator.aclose()
+    run(scenario())
+
+
+def test_two_symbol_subscription_is_supported(monkeypatch):
     async def scenario():
         fake = FakeClient()
-        stream = LiveMarketStream(
-            ssid="demo-session",
-            client_factory=lambda ssid: fake,
-        )
-        async for item in stream.connect(
-            ["EURUSD"], market="OTC", params={"timeframe": "1m"}
-        ):
-            assert item["event"] == "candle"
-            assert item["symbol"] == "EURUSD"
-            assert item["market"] == "OTC"
-            assert item["timeframe"] == "1m"
-            assert item["complete"] is True
-            assert item["close"] == 1.101
-        assert fake.assets == ["EURUSD_otc"]
-        assert fake.unsubscribed == ["EURUSD_otc"]
-        assert fake.shutdown_called
+        stream = configured_stream(monkeypatch, fake)
+        generator = stream.connect(["EURUSD", "GBPUSD"], market="NORMAL")
+        task = asyncio.create_task(anext(generator))
+        await asyncio.sleep(0)
+        await generator.aclose()
+        with pytest.raises((StopAsyncIteration, asyncio.CancelledError)):
+            await task
+        assert sorted(fake.subscribed) == ["EURUSD", "GBPUSD"]
+        assert fake.disconnected
     run(scenario())
 
 
-@pytest.mark.parametrize("flags", [
-    {"demo": False}, {"connected": False}, {"valid": False},
-])
-def test_refuses_invalid_or_non_demo_sessions(flags):
-    async def scenario():
-        fake = FakeClient(**flags)
-        stream = LiveMarketStream(
-            ssid="demo-session",
-            client_factory=lambda ssid: fake,
-        )
-        with pytest.raises(LiveStreamError):
-            async for _ in stream.connect(["EURUSD"]):
-                pass
-        assert fake.shutdown_called
-    run(scenario())
-
-
-def test_two_symbol_subscription_is_supported():
+def test_more_than_two_symbols_rejected(monkeypatch):
     async def scenario():
         fake = FakeClient()
-        stream = LiveMarketStream(
-            ssid="demo-session",
-            client_factory=lambda ssid: fake,
-        )
-        output = []
-        async for item in stream.connect(
-            ["EURUSD", "GBPUSD"], market="NORMAL"
-        ):
-            output.append(item["symbol"])
-        assert sorted(fake.assets) == ["EURUSD", "GBPUSD"]
-        assert sorted(output) == ["EURUSD", "GBPUSD"]
-    run(scenario())
-
-
-def test_more_than_two_symbols_rejected_without_provider_connection():
-    async def scenario():
-        stream = LiveMarketStream(ssid="demo-session", client_factory=lambda _: FakeClient())
+        stream = configured_stream(monkeypatch, fake)
         with pytest.raises(LiveStreamError, match="two subscribed symbols"):
             async for _ in stream.connect(["EURUSD", "GBPUSD", "USDJPY"]):
                 pass
+        assert not fake.subscribed
     run(scenario())
 
 
-def test_invalid_provider_candle_rejected():
+def test_invalid_tick_is_rejected(monkeypatch):
     async def scenario():
-        class BadClient(FakeClient):
-            async def subscribe_symbol(self, asset):
-                async def updates():
-                    yield {"time": 1, "open": -1}
-                return updates()
-        stream = LiveMarketStream(
-            ssid="demo-session",
-            client_factory=lambda _: BadClient(),
-        )
-        with pytest.raises(LiveStreamError, match="invalid OHLCV"):
+        fake = FakeClient(updates=[
+            {"asset": "EURUSD", "timestamp": 1700000001, "value": float("nan")},
+        ])
+        stream = configured_stream(monkeypatch, fake)
+        with pytest.raises(LiveStreamError, match="callback failed"):
             async for _ in stream.connect(["EURUSD"]):
                 pass
+        assert fake.disconnected
     run(scenario())
 
 
-def test_no_synthetic_tick_fields_are_emitted():
+def test_unrequested_assets_are_ignored(monkeypatch):
     async def scenario():
-        stream = LiveMarketStream(
-            ssid="demo-session",
-            client_factory=lambda _: FakeClient(),
-        )
-        async for item in stream.connect(["EURUSD"]):
-            assert "price" not in item
-            assert item["event"] == "candle"
+        fake = FakeClient(updates=[
+            {"asset": "GBPUSD", "timestamp": 1700000001, "value": 1.2},
+        ])
+        stream = configured_stream(monkeypatch, fake)
+        generator = stream.connect(["EURUSD"])
+        task = asyncio.create_task(anext(generator))
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await generator.aclose()
+        assert fake.disconnected
     run(scenario())
