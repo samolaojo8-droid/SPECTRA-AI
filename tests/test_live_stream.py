@@ -26,7 +26,8 @@ class FakeClient:
         self.disconnected = False
 
     async def connect(self, region):
-        assert region == "DEMO"
+        # The SDK supplies a Regions enum, not the literal string "DEMO".
+        assert getattr(region, "name", None) == "DEMO"
         await self.on.handlers["connect"]()
 
     async def auth(self, authorization):
