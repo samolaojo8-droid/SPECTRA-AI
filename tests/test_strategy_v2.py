@@ -54,3 +54,40 @@ def test_unknown_strategy_family_is_rejected():
 def test_insufficient_history_is_rejected():
     with pytest.raises(ValueError, match="At least 60"):
         build_strategy("trend_pullback").analyze(candles(30), {})
+
+ 
+def test_breakout_retest_can_qualify_after_breakout_and_retest():
+    rows = [
+        {
+            "time": 1767268800 + i * 60,
+            "open": 1.0,
+            "high": 1.0005,
+            "low": 0.9995,
+            "close": 1.0,
+        }
+        for i in range(120)
+    ]
+
+    # Previous candle breaks above the 20-candle reference range.
+    rows[-2] = {
+        "time": 1767268800 + 118 * 60,
+        "open": 1.0004,
+        "high": 1.0011,
+        "low": 1.0003,
+        "close": 1.0010,
+    }
+
+    # Latest candle retests the old resistance and closes back above it.
+    rows[-1] = {
+        "time": 1767268800 + 119 * 60,
+        "open": 1.0006,
+        "high": 1.0010,
+        "low": 1.0004,
+        "close": 1.0009,
+    }
+
+    result = build_strategy("breakout_retest").analyze(rows, {})
+
+    assert result["signal"] == "BUY"
+    assert result["qualified"] is True
+    assert result["checks"]["retest_confirmed"] is True
