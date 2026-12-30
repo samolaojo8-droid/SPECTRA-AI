@@ -119,7 +119,11 @@ class BreakoutRetestStrategy(_ResearchStrategy):
     @classmethod
     def analyze(cls, candles, indicators=None):
         df = cls._frame(candles)
-        prior = df.iloc[-21:-1]
+        # The breakout candle is df.iloc[-2]. Build the reference range
+        # only from the 20 candles BEFORE that breakout candle. Including
+        # the breakout candle makes close > range_high (or close < range_low)
+        # mathematically impossible for valid OHLC data.
+        prior = df.iloc[-22:-2]
         last = df.iloc[-1]
         atr, _, _ = cls._features(df)
         current_atr = float(atr.iloc[-1])
