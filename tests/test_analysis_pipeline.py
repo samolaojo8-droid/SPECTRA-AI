@@ -35,7 +35,7 @@ def make_market_data(candles=None, gaps=None):
         "symbol": "EURUSD",
         "market": "NORMAL",
         "timeframe": "1m",
-        "provider": "OTCHARTS",
+        "provider": "BinaryOptionsToolsV2",
         "retrieved_at": "2026-12-27T00:00:00+00:00",
         "candles": candles,
         "count": len(candles),
@@ -256,7 +256,7 @@ def test_pipeline_returns_market_metadata():
     assert result["symbol"] == "EURUSD"
     assert result["market"] == "NORMAL"
     assert result["timeframe"] == "1m"
-    assert result["provider"] == "OTCHARTS"
+    assert result["provider"] == "BinaryOptionsToolsV2"
     assert result["candles_analyzed"] == 100
 
 
