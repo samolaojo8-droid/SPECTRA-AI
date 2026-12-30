@@ -61,6 +61,24 @@ def test_report_generation_and_expiry_validation(tmp_path):
     assert len(rows) == 4
 
 
+def test_single_expiration_report_uses_its_own_validation(tmp_path):
+    records = [
+        {"market": "NORMAL", "symbol": "EURUSD", "timeframe": "1m", "expiration": "1m", "signal": "BUY", "score": 100, "signal_time": index * 60, "result": "WIN" if index < 60 else "LOSS"}
+        for index in range(100)
+    ]
+
+    result = ResearchReporter(output_dir=str(tmp_path), minimum_trades=100).generate(
+        records, experiment_name="single_expiration",
+    )
+
+    validation = result["validation"]
+    assert validation["status"] == "SAMPLE_SIZE_MET"
+    assert validation["expiration"] == "1m"
+    assert validation["sample_size"] == 100
+    assert validation["win_rate_percent"] == 60.0
+    assert validation["by_expiration"]["1m"]["status"] == "SAMPLE_SIZE_MET"
+
+
 def test_empty_report_generation(tmp_path):
     result = ResearchReporter(output_dir=str(tmp_path)).generate([])
     assert result["status"] == "SUCCESS"
