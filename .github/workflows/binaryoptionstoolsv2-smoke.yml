@@ -47,18 +47,27 @@ jobs:
               subscription = None
 
               try:
-                  print("Connecting to Pocket Option demo session...")
+                  print("Stage 1: Initializing provider client...")
 
                   client = PocketOptionAsync(ssid)
+
+                  print("Stage 2: Waiting for provider assets...")
+
                   await client.wait_for_assets(timeout=45)
+
+                  print("Stage 3: Checking connection...")
 
                   if not client.is_connected():
                       print("FAIL: Provider did not connect.")
                       return 1
 
+                  print("Stage 4: Validating session...")
+
                   if not client.is_ssid_valid():
                       print("FAIL: Session validation failed.")
                       return 1
+
+                  print("Stage 5: Checking account type...")
 
                   if not client.is_demo():
                       print("FAIL: Session is not identified as demo.")
@@ -68,7 +77,8 @@ jobs:
 
                   asset = "EURUSD_otc"
 
-                  print("Requesting historical candles...")
+                  print("Stage 6: Requesting historical candles...")
+
                   candles = await client.candles(
                       asset,
                       60,
@@ -83,7 +93,8 @@ jobs:
                       f"PASS: Received {len(candles)} historical candles."
                   )
 
-                  print("Testing live candle subscription...")
+                  print("Stage 7: Testing live candle subscription...")
+
                   subscription = await client.subscribe_symbol(asset)
 
                   update = await asyncio.wait_for(
@@ -96,27 +107,44 @@ jobs:
                       return 1
 
                   print("PASS: Live update received.")
-                  print("Returned field names:", sorted(update.keys()))
+                  print(
+                      "Returned field names:",
+                      sorted(update.keys())
+                  )
+
                   print("SMOKE TEST PASSED.")
                   return 0
 
               except Exception as exc:
                   print("FAIL: Provider test encountered an error.")
                   print("Error type:", type(exc).__name__)
+
+                  safe_error = str(exc)
+
+                  if ssid:
+                      safe_error = safe_error.replace(
+                          ssid,
+                          "[REDACTED]"
+                      )
+
+                  print("Error detail:", safe_error)
+
                   return 1
 
               finally:
                   if client is not None:
-                      try:
-                          if subscription is not None:
+
+                      if subscription is not None:
+                          try:
                               await client.unsubscribe("EURUSD_otc")
-                      except Exception:
-                          pass
+                          except Exception:
+                              print("Subscription cleanup warning.")
 
                       try:
                           await client.shutdown()
+                          print("Provider client shutdown completed.")
                       except Exception:
-                          pass
+                          print("Provider shutdown warning.")
 
           sys.exit(asyncio.run(main()))
           PY
