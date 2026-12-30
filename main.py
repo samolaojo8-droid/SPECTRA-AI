@@ -451,8 +451,7 @@ Timeframe: {display_timeframe(DEFAULT_TIMEFRAME)}
 
 Data provider: BinaryOptionsToolsV2
 
-OTC provider symbol remains subject
-to live subscription verification.
+OTC demo candle subscription verified.
 
 Execution: READ-ONLY
 """
@@ -605,7 +604,7 @@ async def post_init(application: Application):
         if config.OTC_MARKET_ENABLED:
 
             logger.warning(
-                "OTC provider symbol %s is provisional.",
+                "OTC demo provider symbol configured: %s.",
                 OTC_PROVIDER_SYMBOL,
             )
 
