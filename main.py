@@ -449,7 +449,7 @@ Status: {otc_status}
 
 Timeframe: {display_timeframe(DEFAULT_TIMEFRAME)}
 
-Data provider: OTCHARTS
+Data provider: BinaryOptionsToolsV2
 
 OTC provider symbol remains subject
 to live subscription verification.
