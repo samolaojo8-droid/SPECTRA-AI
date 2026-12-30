@@ -1,6 +1,14 @@
 name: Pocket Option DEMO Historical Backtest
 
 on:
+  push:
+    branches:
+      - integration/binaryoptionstoolsv2
+    paths:
+      - '.github/workflows/pocket-option-demo-backtest.yml'
+      - 'scripts/pocket_option_demo_backtest.py'
+      - 'engine/backtester.py'
+      - 'data/market_data.py'
   workflow_dispatch:
     inputs:
       symbol:
@@ -64,12 +72,16 @@ jobs:
           python -c "import numpy, pandas; print('NumPy:', numpy.__version__); print('pandas:', pandas.__version__)"
 
       - name: Run read-only DEMO historical backtest
+        env:
+          BACKTEST_SYMBOL: ${{ inputs.symbol || 'EURUSD' }}
+          BACKTEST_MARKET: ${{ inputs.market || 'OTC' }}
+          BACKTEST_LIMIT: ${{ inputs.candle_limit || '5000' }}
         run: |
           python scripts/pocket_option_demo_backtest.py \
-            --symbol "${{ inputs.symbol }}" \
-            --market "${{ inputs.market }}" \
+            --symbol "$BACKTEST_SYMBOL" \
+            --market "$BACKTEST_MARKET" \
             --timeframe "1m" \
-            --limit "${{ inputs.candle_limit }}" \
+            --limit "$BACKTEST_LIMIT" \
             --output-dir "artifacts/demo-backtest"
 
       - name: Upload reproducible research artifacts
