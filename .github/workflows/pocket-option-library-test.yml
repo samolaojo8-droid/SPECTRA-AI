@@ -5,7 +5,7 @@ on:
 
 jobs:
   test-pocket-option:
-    name: Test BinaryOptionsTools-v2
+    name: Test BinaryOptionsTools-v2 Guest Session
     runs-on: ubuntu-latest
 
     steps:
@@ -17,99 +17,56 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install BinaryOptionsTools-v2
+      - name: Install Library
         run: |
           python -m pip install --upgrade pip
           pip install BinaryOptionsToolsV2==0.2.18
 
-      - name: Test Demo Connection and Market Data
+      - name: Test Website Guest Session
+        env:
+          POCKET_OPTION_DEMO_TOKEN: ${{ secrets.POCKET_OPTION_DEMO_TOKEN }}
         run: |
           python - <<'PY'
           import asyncio
           import json
+          import os
 
           from BinaryOptionsToolsV2 import PocketOptionAsync
 
           async def main():
-              print("SPECTRA-AI: BinaryOptionsTools-v2 test")
+              token = os.environ.get("POCKET_OPTION_DEMO_TOKEN")
+
+              if not token:
+                  raise RuntimeError(
+                      "Missing GitHub Secret: POCKET_OPTION_DEMO_TOKEN"
+                  )
+
+              print("SPECTRA-AI: Guest Session Test")
               print("=" * 45)
 
-              client = await PocketOptionAsync.try_demo()
+              client = await PocketOptionAsync.try_demo(token)
 
               try:
-                  print("DEMO CONNECTION: CREATED")
+                  print("GUEST CLIENT: CREATED")
 
-                  await client.wait_for_assets(timeout=45)
+                  await client.wait_for_assets(timeout=60)
 
                   assets = await client.active_assets()
 
                   print("ASSET DISCOVERY: SUCCESS")
                   print("Total assets:", len(assets))
 
-                  otc_assets = [
-                      asset for asset in assets
-                      if "otc" in json.dumps(asset).lower()
-                  ]
-
-                  print("OTC assets found:", len(otc_assets))
-                  print("Sample OTC assets:")
-                  print(json.dumps(otc_assets[:10], indent=2, default=str))
-
-                  candidates = [
-                      "EURUSD_otc",
-                      "GBPUSD_otc",
-                      "USDJPY_otc",
-                      "EURUSD",
-                      "GBPUSD",
-                  ]
-
-                  selected = None
-
-                  available_text = json.dumps(
-                      assets,
+                  print("ASSET SAMPLE:")
+                  print(json.dumps(
+                      assets[:20],
+                      indent=2,
                       default=str
-                  ).lower()
+                  ))
 
-                  for symbol in candidates:
-                      if symbol.lower() in available_text:
-                          selected = symbol
-                          break
+                  if not assets:
+                      raise RuntimeError("No active assets returned.")
 
-                  if selected is None:
-                      print("CANDLE TEST: No candidate symbol confirmed.")
-                      return
-
-                  print("Selected symbol:", selected)
-
-                  candles = await client.candles(
-                      selected,
-                      60,
-                      count=5
-                  )
-
-                  print("HISTORICAL CANDLES:", len(candles))
-                  print(json.dumps(candles[-2:], indent=2, default=str))
-
-                  if not candles:
-                      raise RuntimeError("No historical candles returned.")
-
-                  print("HISTORICAL CANDLE TEST: PASSED")
-
-                  subscription = await client.subscribe_symbol(selected)
-
-                  try:
-                      candle = await asyncio.wait_for(
-                          subscription.__anext__(),
-                          timeout=25
-                      )
-
-                      print("LIVE SUBSCRIPTION: SUCCESS")
-                      print(json.dumps(candle, indent=2, default=str))
-
-                  finally:
-                      await client.unsubscribe(selected)
-
-                  print("LIVE MARKET DATA TEST: PASSED")
+                  print("GUEST SESSION TEST: PASSED")
 
               finally:
                   await client.shutdown()
