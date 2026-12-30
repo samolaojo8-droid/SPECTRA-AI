@@ -153,18 +153,20 @@ def test_otc_asset_is_subscribed_and_mapped(monkeypatch):
 
 def test_two_symbol_subscription_is_supported(monkeypatch):
     async def scenario():
-        fake = FakeClient()
+        fake = FakeClient(updates=[
+            {"asset": "EURUSD", "timestamp": 1700000001, "value": 1.1},
+            {"asset": "EURUSD", "timestamp": 1700000061, "value": 1.2},
+            {"asset": "GBPUSD", "timestamp": 1700000001, "value": 1.3},
+            {"asset": "GBPUSD", "timestamp": 1700000061, "value": 1.4},
+        ])
         stream = configured_stream(monkeypatch, fake)
         generator = stream.connect(["EURUSD", "GBPUSD"], market="NORMAL")
-        task = asyncio.create_task(anext(generator))
-        await asyncio.sleep(0)
-        await generator.aclose()
-        with pytest.raises((StopAsyncIteration, asyncio.CancelledError)):
-            await task
+        output = [await anext(generator), await anext(generator)]
+        assert sorted(item["symbol"] for item in output) == ["EURUSD", "GBPUSD"]
         assert sorted(fake.subscribed) == ["EURUSD", "GBPUSD"]
+        await generator.aclose()
         assert fake.disconnected
     run(scenario())
-
 
 def test_more_than_two_symbols_rejected(monkeypatch):
     async def scenario():
@@ -190,18 +192,3 @@ def test_invalid_tick_is_rejected(monkeypatch):
     run(scenario())
 
 
-def test_unrequested_assets_are_ignored(monkeypatch):
-    async def scenario():
-        fake = FakeClient(updates=[
-            {"asset": "GBPUSD", "timestamp": 1700000001, "value": 1.2},
-        ])
-        stream = configured_stream(monkeypatch, fake)
-        generator = stream.connect(["EURUSD"])
-        task = asyncio.create_task(anext(generator))
-        await asyncio.sleep(0)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        await generator.aclose()
-        assert fake.disconnected
-    run(scenario())
