@@ -1,9 +1,10 @@
-"""Read-only Pocket Option candle subscriptions using BinaryOptionsToolsV2."""
+"""Read-only Pocket Option DEMO tick stream adapted into completed candles."""
 import asyncio
 import logging
 import math
 import os
 
+from data.candle_builder import CandleBuilder, CandleBuilderError
 from data.market_data import MarketDataClient
 
 
@@ -11,17 +12,20 @@ logger = logging.getLogger("SPECTRA.DATA")
 
 
 class LiveStreamError(Exception):
-    """Raised when the Pocket Option candle stream fails."""
+    """Raised when the Pocket Option DEMO stream fails."""
 
 
 class LiveMarketStream:
-    PROVIDER = "BinaryOptionsToolsV2"
+    PROVIDER = "pocket-option"
     MAX_SYMBOLS_PER_SESSION = 2
 
     def __init__(self, ssid=None, timeout=45, client_factory=None):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("timeout must be a positive finite number")
-        self.ssid = (ssid if ssid is not None else os.getenv("PO_SSID", "")).strip()
+        # ssid is retained as a backwards-compatible constructor argument.
+        self.session = (ssid if ssid is not None else os.getenv("PO_SESSION", "")).strip()
+        self.uid = os.getenv("PO_UID", "").strip()
+        self.is_demo = os.getenv("PO_IS_DEMO", "").strip()
         self.timeout = float(timeout)
         self.client_factory = client_factory
         self.last_status = "idle"
@@ -46,111 +50,160 @@ class LiveMarketStream:
         return normalized
 
     @staticmethod
-    def _normalize_candle(payload, symbol, market, timeframe):
-        if not isinstance(payload, dict):
-            raise LiveStreamError("Provider candle must be an object")
+    def _asset_name(item):
+        value = item.get("asset") if isinstance(item, dict) else getattr(item, "asset", None)
+        if value is None:
+            raise LiveStreamError("Pocket Option update is missing its asset.")
+        value = getattr(value, "value", value)
+        return str(value).strip()
+
+    @staticmethod
+    def _tick_values(item):
+        if isinstance(item, dict):
+            timestamp, price = item.get("timestamp"), item.get("value")
+        else:
+            timestamp = getattr(item, "timestamp", None)
+            price = getattr(item, "value", None)
         try:
-            candle = MarketDataClient._validate_candle(payload)
-        except Exception as exc:
-            raise LiveStreamError("Provider returned an invalid OHLCV candle") from exc
-        closed = payload.get("is_closed", payload.get("complete", True))
-        if not isinstance(closed, bool):
-            raise LiveStreamError("Provider candle completion flag is invalid")
-        if not closed:
-            return None
-        return {
-            "event": "candle",
-            "provider": LiveMarketStream.PROVIDER,
-            "symbol": symbol,
-            "market": market,
-            "timeframe": timeframe,
-            "time": candle["time"],
-            "open": candle["open"],
-            "high": candle["high"],
-            "low": candle["low"],
-            "close": candle["close"],
-            "volume": candle["volume"],
-            "complete": True,
-        }
+            timestamp = float(timestamp)
+            price = float(price)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise LiveStreamError("Pocket Option returned an invalid price update.") from exc
+        if not math.isfinite(timestamp) or timestamp <= 0 or not math.isfinite(price) or price <= 0:
+            raise LiveStreamError("Pocket Option returned a non-finite or non-positive price update.")
+        return timestamp, price
 
     async def connect(self, symbols, market="NORMAL", params=None):
-        if not self.ssid:
-            raise LiveStreamError("PO_SSID is not configured.")
+        if not self.session:
+            raise LiveStreamError("PO_SESSION is not configured.")
+        if not self.uid or not self.uid.isdigit():
+            raise LiveStreamError("PO_UID is missing or invalid.")
+        if self.is_demo != "1":
+            raise LiveStreamError("Refusing stream: PO_IS_DEMO must be set to 1.")
         market = self._normalize_market(market)
         symbols = self._normalize_symbols(symbols)
         if len(symbols) > self.MAX_SYMBOLS_PER_SESSION:
-            raise LiveStreamError("BinaryOptionsToolsV2 supports at most two subscribed symbols per session.")
+            raise LiveStreamError("Pocket Option supports at most two subscribed symbols per session.")
         if params is not None and not isinstance(params, dict):
             raise ValueError("params must be a dictionary")
         params = dict(params or {})
         timeframe = params.get("timeframe", "1m")
-        if not isinstance(timeframe, str) or timeframe.strip().lower() not in MarketDataClient.TIMEFRAMES:
-            raise ValueError("Unsupported stream timeframe")
+        if not isinstance(timeframe, str) or timeframe.strip().lower() not in CandleBuilder.TIMEFRAMES:
+            raise ValueError("Unsupported live candle timeframe")
         timeframe = timeframe.strip().lower()
 
-        factory = self.client_factory
-        if factory is None:
-            from BinaryOptionsToolsV2 import PocketOptionAsync
-            factory = PocketOptionAsync
-
-        client = None
-        subscriptions = {}
-        pending = {}
-        self.last_status = "connecting"
         try:
-            client = factory(self.ssid)
-            await client.wait_for_assets(timeout=self.timeout)
-            if not client.is_connected():
-                raise LiveStreamError("Pocket Option data connection is unavailable.")
-            if not client.is_ssid_valid():
-                raise LiveStreamError("Pocket Option demo session is invalid.")
-            if not client.is_demo():
-                raise LiveStreamError("Refusing stream: connected account is not DEMO.")
+            from pocket_option import PocketOptionClient
+            from pocket_option.constants import Regions
+            from pocket_option.models import Asset, AuthorizationData
+        except ImportError as exc:
+            raise LiveStreamError("The pocket-option SDK is not installed.") from exc
 
-            for symbol in symbols:
-                asset = MarketDataClient._provider_symbol(symbol, market)
-                subscriptions[symbol] = await client.subscribe_symbol(asset)
+        factory = self.client_factory or PocketOptionClient
+        client = factory()
+        queue = asyncio.Queue()
+        authenticated = asyncio.Event()
+        subscribed = set()
+        builders = {symbol: CandleBuilder(symbol, market, timeframe) for symbol in symbols}
+        asset_to_symbol = {}
+        for symbol in symbols:
+            asset_name = f"{symbol}_otc" if market == "OTC" else symbol
+            try:
+                asset_to_symbol[asset_name] = (symbol, getattr(Asset, asset_name))
+            except AttributeError as exc:
+                raise LiveStreamError(f"Pocket Option SDK does not support asset {asset_name}.") from exc
 
-            for symbol, subscription in subscriptions.items():
-                pending[asyncio.create_task(subscription.__anext__())] = symbol
+        self.last_status = "connecting"
 
-            self.last_status = "connected"
-            while pending:
-                done, _ = await asyncio.wait(pending.keys(), return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
-                    symbol = pending.pop(task)
-                    try:
-                        payload = task.result()
-                    except StopAsyncIteration:
+        async def on_connect():
+            auth = AuthorizationData.model_validate({
+                "session": self.session,
+                "isDemo": 1,
+                "uid": int(self.uid),
+                "platform": 2,
+                "isFastHistory": True,
+                "isOptimized": True,
+            })
+            await client.emit.auth(auth)
+
+        async def on_auth(_data):
+            try:
+                for asset_name, (_, asset) in asset_to_symbol.items():
+                    await client.emit.subscribe_to_asset(asset)
+                    subscribed.add(asset_name)
+                authenticated.set()
+            except Exception as exc:
+                await queue.put(("error", exc))
+
+        async def on_prices(items):
+            if not isinstance(items, (list, tuple)):
+                items = [items]
+            for item in items:
+                try:
+                    asset_name = self._asset_name(item)
+                    mapping = asset_to_symbol.get(asset_name)
+                    if mapping is None:
                         continue
-                    candle = self._normalize_candle(payload, symbol, market, timeframe)
-                    if candle is not None:
-                        yield candle
-                    pending[asyncio.create_task(subscriptions[symbol].__anext__())] = symbol
+                    symbol, _ = mapping
+                    timestamp, price = self._tick_values(item)
+                    tick = {
+                        "event": "tick",
+                        "symbol": symbol,
+                        "market": market,
+                        "time": timestamp,
+                        "price": price,
+                    }
+                    completed = builders[symbol].add_event(tick)
+                    if completed is not None:
+                        await queue.put(("candle", completed))
+                except (LiveStreamError, CandleBuilderError) as exc:
+                    await queue.put(("error", exc))
+
+        async def on_disconnect(*_args):
+            await queue.put(("disconnected", None))
+
+        # Register handlers before connecting; the SDK dispatches these callbacks.
+        client.on.connect(on_connect)
+        client.on.success_auth(on_auth)
+        client.on.update_close_value(on_prices)
+        client.on.disconnect(on_disconnect)
+
+        try:
+            await client.connect(Regions.DEMO)
+            await asyncio.wait_for(authenticated.wait(), timeout=self.timeout)
+            self.last_status = "connected"
+            while True:
+                kind, payload = await queue.get()
+                if kind == "candle":
+                    yield {
+                        "event": "candle",
+                        "provider": self.PROVIDER,
+                        **payload,
+                        "complete": True,
+                    }
+                elif kind == "error":
+                    raise LiveStreamError(
+                        f"Pocket Option DEMO stream callback failed ({type(payload).__name__})."
+                    ) from payload
+                elif kind == "disconnected":
+                    raise LiveStreamError("Pocket Option DEMO stream disconnected.")
         except asyncio.CancelledError:
             self.last_status = "cancelled"
             raise
         except LiveStreamError:
             self.last_status = "error"
             raise
+        except asyncio.TimeoutError as exc:
+            self.last_status = "error"
+            raise LiveStreamError("Timed out waiting for Pocket Option DEMO authentication.") from exc
         except Exception as exc:
             self.last_status = "error"
-            logger.warning("Pocket Option live candle stream failed (%s).", type(exc).__name__)
-            raise LiveStreamError(f"BinaryOptionsToolsV2 live candle stream failed ({type(exc).__name__}).") from exc
+            logger.warning("Pocket Option DEMO stream failed (%s).", type(exc).__name__)
+            raise LiveStreamError(f"Pocket Option DEMO stream failed ({type(exc).__name__}).") from exc
         finally:
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            if client is not None:
-                for symbol in subscriptions:
-                    try:
-                        await client.unsubscribe(MarketDataClient._provider_symbol(symbol, market))
-                    except Exception:
-                        logger.debug("Provider unsubscribe failed for a symbol.")
-                try:
-                    await client.shutdown()
-                except Exception:
-                    logger.warning("Provider client shutdown reported an error.")
+            try:
+                await client.disconnect()
+            except Exception:
+                logger.warning("Pocket Option client disconnect reported an error.")
             if self.last_status not in {"cancelled", "error"}:
                 self.last_status = "closed"
