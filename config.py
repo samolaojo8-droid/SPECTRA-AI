@@ -31,7 +31,7 @@ class Config:
     )
 
     NORMAL_MARKET_ENABLED = (
-        os.getenv("NORMAL_MARKET_ENABLED", "true").lower()
+        os.getenv("NORMAL_MARKET_ENABLED", "false").lower()
         == "true"
     )
 
