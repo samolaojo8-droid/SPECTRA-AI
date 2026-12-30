@@ -189,6 +189,42 @@ def test_missing_candles_reject_analysis():
     strategy.analyze.assert_not_called()
 
 
+
+def test_zero_gap_summary_does_not_reject_analysis():
+    market_data = make_market_data(
+        gaps={"runs": 0, "missingBars": 0}
+    )
+    pipeline, _, indicators, strategy = make_pipeline(
+        market_data=market_data
+    )
+
+    result = run_async(
+        pipeline.analyze("EURUSD")
+    )
+
+    assert result["status"] == "SUCCESS"
+    assert result["signal"] == "BUY"
+    indicators.analyze.assert_called_once()
+    strategy.analyze.assert_called_once()
+
+
+def test_nonzero_gap_summary_rejects_analysis():
+    market_data = make_market_data(
+        gaps={"runs": 1, "missingBars": 2}
+    )
+    pipeline, _, indicators, strategy = make_pipeline(
+        market_data=market_data
+    )
+
+    result = run_async(
+        pipeline.analyze("EURUSD")
+    )
+
+    assert result["status"] == "REJECTED"
+    assert result["signal"] == "NO TRADE"
+    indicators.analyze.assert_not_called()
+    strategy.analyze.assert_not_called()
+
 def test_insufficient_candles_raise_error():
     market_data = make_market_data(
         candles=make_candles(40)

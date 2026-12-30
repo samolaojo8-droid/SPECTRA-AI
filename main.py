@@ -19,6 +19,7 @@ from engine.analysis_pipeline import AnalysisPipeline
 from data.market_data import MarketDataError
 
 from data.live_stream import LiveMarketStream
+from data.pocket_option_live_stream import PocketOptionLiveStream
 from data.stream_coordinator import StreamCoordinator
 from data.persistent_stream import PersistentStream
 from database.candle_repository import CandleRepository
@@ -41,14 +42,14 @@ logger = logging.getLogger("SPECTRA-AI")
 # CONFIGURATION
 # ============================================================
 
-DEFAULT_SYMBOL = os.getenv(
-    "DEFAULT_SYMBOL",
-    "EURUSD",
-).strip().upper()
-
 DEFAULT_MARKET = os.getenv(
     "DEFAULT_MARKET",
-    "NORMAL",
+    "OTC",
+).strip().upper()
+
+DEFAULT_SYMBOL = os.getenv(
+    "DEFAULT_SYMBOL",
+    "EURUSD_OTC" if DEFAULT_MARKET == "OTC" else "EURUSD",
 ).strip().upper()
 
 NORMAL_SYMBOL = os.getenv(
@@ -449,10 +450,10 @@ Status: {otc_status}
 
 Timeframe: {display_timeframe(DEFAULT_TIMEFRAME)}
 
-Data provider: OTCHARTS
+Data providers:
+NORMAL: OTCHARTS (if enabled)
+OTC: POCKET OPTION DEMO
 
-OTC provider symbol remains subject
-to live subscription verification.
 
 Execution: READ-ONLY
 """
@@ -535,7 +536,11 @@ def create_market_stream(
     symbol,
 ):
 
-    live_stream = LiveMarketStream()
+    live_stream = (
+        PocketOptionLiveStream()
+        if str(market).strip().upper() == "OTC"
+        else LiveMarketStream()
+    )
 
     coordinator = StreamCoordinator(
         stream=live_stream,

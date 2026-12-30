@@ -1,0 +1,91 @@
+name: Pocket Option Provider Integration Test
+
+on:
+  push:
+    branches:
+      - integration/pocket-option-demo-provider
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo-provider:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install application dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify historical candles and live ticks
+        run: |
+          python - <<'PY'
+          import asyncio
+          import math
+          import os
+
+          from data.pocket_option_market_data import PocketOptionMarketDataClient
+          from data.pocket_option_live_stream import PocketOptionLiveStream
+
+          async def main():
+              if os.environ.get("PO_IS_DEMO") != "1":
+                  raise RuntimeError("Demo-only safety check failed.")
+              if not os.environ.get("PO_SESSION") or not os.environ.get("PO_UID", "").isdigit():
+                  raise RuntimeError("Demo credentials are missing or invalid.")
+
+              history = PocketOptionMarketDataClient()
+              result = await history.get_candles(
+                  symbol="EURUSD_OTC",
+                  market="OTC",
+                  timeframe="1m",
+                  limit=60,
+              )
+
+              if result["provider"] != "POCKET_OPTION":
+                  raise RuntimeError("Unexpected historical data provider.")
+              if result["count"] < 60 or result["gaps"]["missingBars"] != 0:
+                  raise RuntimeError("Historical candle validation failed.")
+              print("HISTORICAL PROVIDER: PASSED")
+              print("CLOSED CANDLES:", result["count"])
+              print("HISTORICAL GAPS:", result["gaps"])
+
+              stream = PocketOptionLiveStream()
+              iterator = stream.connect(
+                  symbols=["EURUSD_OTC"],
+                  market="OTC",
+              )
+              try:
+                  tick = await asyncio.wait_for(anext(iterator), timeout=50)
+                  if (
+                      tick.get("event") != "tick"
+                      or tick.get("symbol") != "EURUSD_OTC"
+                      or not math.isfinite(float(tick.get("price", 0)))
+                      or float(tick.get("price", 0)) <= 0
+                      or int(tick.get("time", 0)) <= 0
+                  ):
+                      raise RuntimeError("Live tick validation failed.")
+                  print("LIVE STREAM: PASSED")
+                  print("LIVE SYMBOL:", tick["symbol"])
+                  print("LIVE TICK RECEIVED: YES")
+              finally:
+                  await iterator.aclose()
+
+              print("POCKET OPTION PROVIDER INTEGRATION: SUCCESS")
+
+          asyncio.run(main())
+          PY

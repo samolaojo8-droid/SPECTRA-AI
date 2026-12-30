@@ -40,7 +40,7 @@ def test_default_configuration(monkeypatch):
     assert cfg.config.DEFAULT_TIMEFRAME == "1m"
     assert cfg.config.DEFAULT_EXPIRATION == "1m"
     assert cfg.config.MIN_SIGNAL_SCORE == 80
-    assert cfg.config.NORMAL_MARKET_ENABLED is True
+    assert cfg.config.NORMAL_MARKET_ENABLED is False
     assert cfg.config.OTC_MARKET_ENABLED is True
     assert cfg.config.POCKET_OPTION_DATA_MODE == "research_only"
 
