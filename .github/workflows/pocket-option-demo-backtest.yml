@@ -25,7 +25,7 @@ on:
       market:
         description: "Market venue"
         required: true
-        default: "OTC"
+        default: "NORMAL"
         type: choice
         options:
           - OTC
@@ -74,7 +74,7 @@ jobs:
       - name: Run read-only DEMO historical backtest
         env:
           BACKTEST_SYMBOL: ${{ inputs.symbol || 'EURUSD' }}
-          BACKTEST_MARKET: ${{ inputs.market || 'OTC' }}
+          BACKTEST_MARKET: ${{ inputs.market || 'NORMAL' }}
           BACKTEST_LIMIT: ${{ inputs.candle_limit || '5000' }}
         run: |
           python scripts/pocket_option_demo_backtest.py \
