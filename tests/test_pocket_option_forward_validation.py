@@ -18,7 +18,7 @@ def candle(timestamp):
 
 
 def test_completed_candles_excludes_current_and_not_yet_closed_bars():
-    now = 10_000
+    now = 10_003
     rows = [candle(9_880), candle(9_940), candle(10_000)]
 
     completed = completed_candles({"candles": rows}, now)
