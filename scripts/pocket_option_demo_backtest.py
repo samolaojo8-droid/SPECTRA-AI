@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +52,10 @@ def write_candles(path, candles):
         writer.writerows(candles)
 
 
-async def fetch_paginated_candles(client, symbol, market, timeframe, limit):
+async def fetch_paginated_candles(
+    client, symbol, market, timeframe, limit,
+    max_request_attempts=4, retry_base_seconds=2,
+):
     """Fetch older pages until the requested count is reached.
 
     The SDK's history endpoint can cap a single response (the previous run
@@ -72,13 +76,43 @@ async def fetch_paginated_candles(client, symbol, market, timeframe, limit):
             f"need {remaining} more candles..."
         )
 
-        response = await client.get_candles(
-            symbol=symbol,
-            market=market,
-            timeframe=timeframe,
-            limit=remaining,
-            before=cursor,
-        )
+        # Pocket Option's DEMO Socket.IO endpoint can intermittently return
+        # HTTP 500 during the WebSocket handshake. Each SDK request creates
+        # and closes its own connection, so retry the same page/cursor with a
+        # fresh connection. Do not advance pagination until a page succeeds.
+        for attempt in range(1, max_request_attempts + 1):
+            try:
+                response = await client.get_candles(
+                    symbol=symbol,
+                    market=market,
+                    timeframe=timeframe,
+                    limit=remaining,
+                    before=cursor,
+                )
+                break
+            except Exception as exc:
+                retryable = isinstance(
+                    exc, (ConnectionError, TimeoutError, asyncio.TimeoutError)
+                ) or any(
+                    marker in str(exc).lower()
+                    for marker in (
+                        "connectionerror",
+                        "connection error",
+                        "timed out",
+                        "timeout",
+                        "500",
+                        "server error",
+                    )
+                )
+                if not retryable or attempt >= max_request_attempts:
+                    raise
+                delay = retry_base_seconds * (2 ** (attempt - 1))
+                print(
+                    f"Page {page_number} request failed "
+                    f"({type(exc).__name__}); retry "
+                    f"{attempt}/{max_request_attempts - 1} in {delay}s."
+                )
+                await asyncio.sleep(delay)
         if response.get("status") != "SUCCESS":
             raise RuntimeError(f"Historical page {page_number} did not succeed.")
         if response.get("provider") != "pocket-option":
