@@ -255,7 +255,7 @@ class MarketDataClient:
                 asset=asset,
                 index=None,
                 time=float(before if before is not None else int(datetime.now(timezone.utc).timestamp())),
-                offset=limit,
+                offset=limit * timeframe_seconds,
                 period=timeframe_seconds,
             )
             await client.emit.load_history_period(request)
