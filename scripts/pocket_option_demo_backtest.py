@@ -20,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from data.market_data import MarketDataClient
 from engine.backtester import Backtester
 from research.reporting import ResearchReporter
+from research.trade_autopsy import TradeAutopsy
 
 
 def parse_args():
@@ -274,6 +275,11 @@ async def main():
         output_dir=str(args.output_dir / "reports"),
         minimum_trades=100,
     )
+    autopsy = TradeAutopsy(minimum_group_sample=30).generate(records)
+    autopsy_path = args.output_dir / "trade_autopsy.json"
+    with autopsy_path.open("w", encoding="utf-8") as file:
+        json.dump(autopsy, file, indent=2, ensure_ascii=False)
+
     report = reporter.generate(
         records=records,
         experiment_name=f"pocket_option_demo_{args.symbol}_{args.market}_{args.timeframe}",
@@ -291,6 +297,9 @@ async def main():
     print("95% Wilson interval:", report["validation"]["confidence_interval_95"])
     print("Report JSON:", report["json_file"])
     print("Report CSV:", report["csv_file"])
+    print("Trade Autopsy:", autopsy_path)
+    print("Autopsy decisive trades:", autopsy["summary"]["decisive_trades"])
+    print("Autopsy win rate:", autopsy["summary"]["win_rate_percent"])
     print("Raw candles:", args.output_dir / "candles.csv")
     print("Research only: true")
     print("Trading enabled: false")
