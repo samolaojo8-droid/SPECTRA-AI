@@ -449,7 +449,7 @@ Status: {otc_status}
 
 Timeframe: {display_timeframe(DEFAULT_TIMEFRAME)}
 
-Data provider: BinaryOptionsToolsV2
+Data provider: Pocket Option SDK
 
 OTC demo candle subscription verified.
 
