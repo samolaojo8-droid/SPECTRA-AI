@@ -1,6 +1,9 @@
 import asyncio
+from types import SimpleNamespace
 
 import pytest
+from pocket_option.constants import Regions
+from pocket_option.models import Asset
 
 from data.market_data import MarketDataClient, MarketDataError
 
@@ -16,30 +19,58 @@ def candle(timestamp, close=1.101):
     }
 
 
+class FakeEvent:
+    def __init__(self):
+        self.callback = None
+
+    def __call__(self, callback):
+        self.callback = callback
+
+
+class FakeEvents:
+    def __init__(self):
+        self.connect = FakeEvent()
+        self.success_auth = FakeEvent()
+        self.load_history_period_fast = FakeEvent()
+
+
+class FakeEmitter:
+    def __init__(self):
+        self.auth_payload = None
+        self.history_request = None
+
+    async def auth(self, payload):
+        self.auth_payload = payload
+
+    async def load_history_period(self, payload):
+        self.history_request = payload
+
+
 class FakeClient:
-    def __init__(self, rows=None, demo=True, connected=True, valid=True):
-        self.rows = rows if rows is not None else [candle(1700000060), candle(1700000000)]
-        self.demo = demo
-        self.connected = connected
-        self.valid = valid
-        self.request = None
+    def __init__(self, rows=None):
+        self.on = FakeEvents()
+        self.emit = FakeEmitter()
+        self.rows = rows if rows is not None else [
+            candle(1700000060), candle(1700000000)
+        ]
         self.shutdown_called = False
+        self.connected_region = None
 
-    async def wait_for_assets(self, timeout):
-        self.timeout = timeout
+    async def connect(self, region):
+        self.connected_region = region
+        await self.on.connect.callback()
+        await self.on.success_auth.callback(None)
 
-    def is_connected(self):
-        return self.connected
-
-    def is_ssid_valid(self):
-        return self.valid
-
-    def is_demo(self):
-        return self.demo
-
-    async def candles(self, asset, period, count=100, end_time=None):
-        self.request = (asset, period, count, end_time)
-        return self.rows
+        request_asset = Asset.EURUSD_otc
+        request_period = 60
+        response = SimpleNamespace(
+            asset=request_asset,
+            period=request_period,
+            data=[
+                SimpleNamespace(**row) for row in self.rows
+            ],
+        )
+        await self.on.load_history_period_fast.callback(response)
 
     async def shutdown(self):
         self.shutdown_called = True
@@ -47,6 +78,17 @@ class FakeClient:
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def make_client(fake, **overrides):
+    values = {
+        "session": "demo-session-not-real",
+        "uid": "123456",
+        "is_demo": "1",
+        "client_factory": lambda: fake,
+    }
+    values.update(overrides)
+    return MarketDataClient(**values)
 
 
 def test_timeframe_mapping_and_market_validation():
@@ -90,27 +132,46 @@ def test_invalid_candle_rejected(bad):
         MarketDataClient._validate_candle(row)
 
 
-def test_missing_ssid_rejected():
+def test_missing_demo_session_rejected():
     async def scenario():
-        client = MarketDataClient(ssid="")
-        with pytest.raises(MarketDataError, match="PO_SSID"):
+        client = MarketDataClient(session="", uid="123", is_demo="1")
+        with pytest.raises(MarketDataError, match="PO_SESSION"):
             await client.get_candles("EURUSD", market="NORMAL")
     run(scenario())
 
 
-def test_historical_candles_use_demo_sdk_and_normalize_result():
+@pytest.mark.parametrize("settings", [
+    {"uid": ""}, {"uid": "not-numeric"}, {"is_demo": "0"},
+])
+def test_invalid_uid_or_non_demo_mode_rejected(settings):
+    async def scenario():
+        client = MarketDataClient(
+            session="demo-session-not-real",
+            uid="123456",
+            is_demo="1",
+        )
+        for key, value in settings.items():
+            setattr(client, key, value)
+        with pytest.raises(MarketDataError):
+            await client.get_candles("EURUSD", market="NORMAL")
+    run(scenario())
+
+
+def test_historical_candles_use_pocket_option_demo_sdk():
     async def scenario():
         fake = FakeClient()
-        client = MarketDataClient(
-            ssid="demo-session-not-real",
-            client_factory=lambda ssid: fake,
-        )
+        client = make_client(fake)
         result = await client.get_candles(
             "EURUSD", market="OTC", timeframe="1m", limit=2, before=1700001000
         )
-        assert fake.request == ("EURUSD_otc", 60, 2, 1700001000)
+        assert fake.connected_region == Regions.DEMO
+        assert fake.emit.auth_payload.is_demo == 1
+        assert fake.emit.history_request.asset == Asset.EURUSD_otc
+        assert fake.emit.history_request.period == 60
+        assert fake.emit.history_request.offset == 2
+        assert fake.emit.history_request.time == 1700001000
         assert fake.shutdown_called
-        assert result["provider"] == "BinaryOptionsToolsV2"
+        assert result["provider"] == "pocket-option"
         assert result["provider_symbol"] == "EURUSD_otc"
         assert result["market"] == "OTC"
         assert result["count"] == 2
@@ -119,45 +180,41 @@ def test_historical_candles_use_demo_sdk_and_normalize_result():
     run(scenario())
 
 
-@pytest.mark.parametrize("flags", [
-    {"demo": False}, {"connected": False}, {"valid": False},
+@pytest.mark.parametrize("settings", [
+    {"session": "demo-session-not-real", "uid": "123", "is_demo": "0"},
+    {"session": "demo-session-not-real", "uid": "", "is_demo": "1"},
 ])
-def test_refuses_non_demo_or_invalid_sessions(flags):
+def test_refuses_non_demo_or_invalid_credentials(settings):
     async def scenario():
-        fake = FakeClient(**flags)
-        client = MarketDataClient(
-            ssid="demo-session-not-real",
-            client_factory=lambda ssid: fake,
-        )
+        fake = FakeClient()
+        client = make_client(fake, **settings)
         with pytest.raises(MarketDataError):
             await client.get_candles("EURUSD", market="NORMAL")
-        assert fake.shutdown_called
+        assert not fake.shutdown_called
     run(scenario())
 
 
 def test_duplicate_provider_candle_timestamps_rejected():
     async def scenario():
-        fake = FakeClient(rows=[candle(1700000000), candle(1700000000)])
-        client = MarketDataClient(
-            ssid="demo-session-not-real",
-            client_factory=lambda ssid: fake,
-        )
+        duplicate_rows = [candle(1700000000), candle(1700000000)]
+        fake = FakeClient(rows=duplicate_rows)
+        client = make_client(fake)
         with pytest.raises(MarketDataError, match="Duplicate"):
-            await client.get_candles("EURUSD", market="NORMAL")
+            await client.get_candles("EURUSD", market="OTC")
+        assert fake.shutdown_called
     run(scenario())
 
 
 def test_provider_errors_are_sanitized():
     async def scenario():
         class Broken(FakeClient):
-            async def candles(self, *args, **kwargs):
-                raise RuntimeError("provider failure")
+            async def connect(self, region):
+                raise RuntimeError("provider failure with private session")
+
         fake = Broken()
-        client = MarketDataClient(
-            ssid="demo-session-not-real",
-            client_factory=lambda ssid: fake,
-        )
+        client = make_client(fake)
         with pytest.raises(MarketDataError, match="RuntimeError") as error:
-            await client.get_candles("EURUSD", market="NORMAL")
+            await client.get_candles("EURUSD", market="OTC")
         assert "demo-session-not-real" not in str(error.value)
+        assert fake.shutdown_called
     run(scenario())
