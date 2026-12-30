@@ -216,7 +216,8 @@ async def main():
     )
 
     validation = ForwardValidationEngine(
-        minimum_decisive=100,
+        minimum_decisive=30,
+        full_validation_minimum=100,
         expiry_seconds=60,
     ).generate(
         backtest["results"],
