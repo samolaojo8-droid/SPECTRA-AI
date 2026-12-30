@@ -94,12 +94,20 @@ def _rules() -> list[tuple[str, str, Callable[[dict[str, Any]], bool]]]:
 class ForwardValidationEngine:
     """Compare the unchanged baseline with fixed filters on future outcomes."""
 
-    def __init__(self, minimum_decisive: int = 100, expiry_seconds: int = 60):
+    def __init__(
+        self,
+        minimum_decisive: int = 30,
+        full_validation_minimum: int = 100,
+        expiry_seconds: int = 60,
+    ):
         if isinstance(minimum_decisive, bool) or not isinstance(minimum_decisive, int) or minimum_decisive < 1:
             raise ValueError("minimum_decisive must be a positive integer.")
+        if isinstance(full_validation_minimum, bool) or not isinstance(full_validation_minimum, int) or full_validation_minimum < minimum_decisive:
+            raise ValueError("full_validation_minimum must be an integer at least as large as minimum_decisive.")
         if isinstance(expiry_seconds, bool) or not isinstance(expiry_seconds, int) or expiry_seconds <= 0:
             raise ValueError("expiry_seconds must be a positive integer.")
         self.minimum_decisive = minimum_decisive
+        self.full_validation_minimum = full_validation_minimum
         self.expiry_seconds = expiry_seconds
 
     def generate(
@@ -136,6 +144,10 @@ class ForwardValidationEngine:
                 matched_baseline["decisive"] >= self.minimum_decisive
                 and candidate_stats["decisive"] >= self.minimum_decisive
             )
+            full_validation_met = (
+                matched_baseline["decisive"] >= self.full_validation_minimum
+                and candidate_stats["decisive"] >= self.full_validation_minimum
+            )
             baseline_rate = matched_baseline["win_rate_percent"]
             candidate_rate = candidate_stats["win_rate_percent"]
             experiments.append({
@@ -153,7 +165,8 @@ class ForwardValidationEngine:
                     else None
                 ),
                 "minimum_sample_met": sufficient,
-                "status": "DESCRIPTIVE_FORWARD_RESULT" if sufficient else "INSUFFICIENT_DECISIVE_SAMPLE",
+                "full_validation_sample_met": full_validation_met,
+                "status": "PRELIMINARY_FORWARD_RESULT" if sufficient else "INSUFFICIENT_DECISIVE_SAMPLE",
                 "adoption": "NOT_AUTOMATICALLY_APPROVED",
             })
 
@@ -180,7 +193,8 @@ class ForwardValidationEngine:
             "method": {
                 "evaluation_scope": "ONLY_SIGNALS_WHOSE_ENTRY_TIME_FELL_WITHIN_THE_NEW_FORWARD_WINDOW",
                 "expiry_seconds": self.expiry_seconds,
-                "minimum_decisive_per_comparison": self.minimum_decisive,
+                "preliminary_minimum_decisive_per_comparison": self.minimum_decisive,
+                "full_validation_minimum_decisive_per_comparison": self.full_validation_minimum,
                 "overlapping_or_duplicate_signals_excluded": overlap_excluded,
                 "missing_diagnostics_excluded_from_filter_comparisons": True,
                 "pushes_excluded_from_win_rate": True,
@@ -199,9 +213,15 @@ class ForwardValidationEngine:
                 "formula": "1 / (1 + payout_decimal) * 100",
             },
             "experiments": experiments,
+            "evidence_level": (
+                "FULL_SAMPLE_THRESHOLD_MET"
+                if baseline["decisive"] >= self.full_validation_minimum
+                else "PRELIMINARY_ONLY_MORE_FUTURE_OBSERVATIONS_REQUIRED"
+            ),
             "decision": (
-                "NO_FILTER_ADOPTED. Forward results are observational evidence only. "
-                "Require repeated future samples, adequate decisive counts, and payout-aware "
-                "evaluation before considering any strategy modification."
+                "NO_FILTER_ADOPTED. A preliminary result requires at least "
+                f"{self.minimum_decisive} decisive outcomes per comparison; stronger forward "
+                f"validation requires at least {self.full_validation_minimum}. Results remain "
+                "observational and require repeated future samples and payout-aware evaluation."
             ),
         }
