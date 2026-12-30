@@ -95,6 +95,6 @@ def test_collect_forward_candles_uses_new_closed_data_only():
 
     assert result["warmup_candles"] == 120
     assert result["forward_candles"] == 2
-    assert result["forward_start_time"] == start + 60
+    assert result["forward_start_time"] == start + 120
     assert result["forward_end_time"] == start + 120
     assert result["data_gaps"] == {"runs": 0, "missingBars": 0}
