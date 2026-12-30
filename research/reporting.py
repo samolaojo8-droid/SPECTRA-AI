@@ -63,14 +63,30 @@ class ResearchReporter:
         aggregate_notice = self.validator.aggregate_validation_notice()
         unique_signal_counts = self._unique_signal_counts(records)
 
-        validation = {
-            **aggregate_notice,
-            "by_expiration": validation_by_expiration,
-            "unique_signal_events_by_expiration": unique_signal_counts,
-            "warnings": aggregate_notice["warnings"] + [
-                "Wilson intervals assume independent Bernoulli observations; consecutive signal events may also be temporally dependent."
-            ],
-        }
+        # A single-expiration experiment can be validated directly. Keep the
+        # cross-expiration aggregate explicitly unvalidated when multiple
+        # expirations are present, because those outcomes may share signals.
+        if len(validation_by_expiration) == 1:
+            only_expiration = next(iter(validation_by_expiration))
+            single_expiration_validation = dict(validation_by_expiration[only_expiration])
+            validation = {
+                **single_expiration_validation,
+                "expiration": only_expiration,
+                "by_expiration": validation_by_expiration,
+                "unique_signal_events_by_expiration": unique_signal_counts,
+                "warnings": single_expiration_validation["warnings"] + [
+                    "Wilson intervals assume independent Bernoulli observations; consecutive signal events may also be temporally dependent."
+                ],
+            }
+        else:
+            validation = {
+                **aggregate_notice,
+                "by_expiration": validation_by_expiration,
+                "unique_signal_events_by_expiration": unique_signal_counts,
+                "warnings": aggregate_notice["warnings"] + [
+                    "Wilson intervals assume independent Bernoulli observations; consecutive signal events may also be temporally dependent."
+                ],
+            }
 
         timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         filename = self._safe_filename(experiment_name)
