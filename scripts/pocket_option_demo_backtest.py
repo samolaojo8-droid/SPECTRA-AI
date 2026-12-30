@@ -21,6 +21,7 @@ from data.market_data import MarketDataClient
 from engine.backtester import Backtester
 from research.reporting import ResearchReporter
 from research.trade_autopsy import TradeAutopsy
+from research.strategy_experiments import StrategyExperimentEngine
 
 
 def parse_args():
@@ -280,6 +281,15 @@ async def main():
     with autopsy_path.open("w", encoding="utf-8") as file:
         json.dump(autopsy, file, indent=2, ensure_ascii=False)
 
+    experiments = StrategyExperimentEngine(
+        train_fraction=0.60,
+        minimum_decisive=30,
+        expiry_seconds=market_data["timeframe_seconds"],
+    ).generate(records)
+    experiments_path = args.output_dir / "strategy_experiments.json"
+    with experiments_path.open("w", encoding="utf-8") as file:
+        json.dump(experiments, file, indent=2, ensure_ascii=False)
+
     report = reporter.generate(
         records=records,
         experiment_name=f"pocket_option_demo_{args.symbol}_{args.market}_{args.timeframe}",
@@ -300,6 +310,9 @@ async def main():
     print("Trade Autopsy:", autopsy_path)
     print("Autopsy decisive trades:", autopsy["summary"]["decisive_trades"])
     print("Autopsy win rate:", autopsy["summary"]["win_rate_percent"])
+    print("Strategy experiments:", experiments_path)
+    print("Experiment candidates:", len(experiments["experiments"]))
+    print("Experiment decision:", experiments["decision"])
     print("Raw candles:", args.output_dir / "candles.csv")
     print("Research only: true")
     print("Trading enabled: false")
