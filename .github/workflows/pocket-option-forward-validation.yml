@@ -6,12 +6,13 @@ on:
       duration_minutes:
         description: "New forward observation window; one extra minute is collected for the final outcome"
         required: true
-        default: "60"
+        default: "120"
         type: choice
         options:
           - "30"
           - "60"
           - "120"
+          - "300"
 
 permissions:
   contents: read
@@ -19,7 +20,7 @@ permissions:
 jobs:
   forward-validation:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
     env:
       PO_SESSION: ${{ secrets.PO_SESSION }}
       PO_UID: ${{ secrets.PO_UID }}
