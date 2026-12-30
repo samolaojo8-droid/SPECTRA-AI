@@ -1,6 +1,12 @@
 name: Pocket Option Historical API Smoke Test
 
 on:
+  push:
+    branches:
+      - integration/binaryoptionstoolsv2
+    paths:
+      - '.github/workflows/pocket-option-history-smoke.yml'
+      - 'scripts/pocket_option_history_smoke.py'
   workflow_dispatch:
 
 permissions:
