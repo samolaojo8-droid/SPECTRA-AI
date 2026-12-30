@@ -71,7 +71,9 @@ def _stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
 def _rules() -> list[tuple[str, str, Callable[[dict[str, Any]], bool]]]:
     def sell_rsi(row):
         rsi = _number(row, "rsi14")
-        return not (row.get("signal") == "SELL" and rsi is not None and rsi < 40.0)
+        if row.get("signal") != "SELL":
+            return True
+        return rsi is not None and rsi >= 40.0
 
     def entry_extension(row):
         distance = _number(row, "price_distance_from_ema20_atr")
