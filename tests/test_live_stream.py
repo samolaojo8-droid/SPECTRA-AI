@@ -31,7 +31,7 @@ class FakeClient:
         await self.on.handlers["connect"]()
 
     async def auth(self, authorization):
-        assert authorization.isDemo == 1
+        assert authorization.is_demo == 1
         await self.on.handlers["success_auth"]({})
         if self.updates:
             await self.on.handlers["update_close_value"](self.updates)
