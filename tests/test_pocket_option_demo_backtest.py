@@ -100,3 +100,56 @@ def test_fetch_paginated_candles_rejects_partial_history():
             )
 
     run(scenario())
+
+
+
+def test_fetch_paginated_candles_retries_transient_connection_error(monkeypatch):
+    async def scenario():
+        client = PagedClient([
+            [make_candle(300), make_candle(240), make_candle(180)],
+            [make_candle(120), make_candle(60)],
+        ])
+        original = client.get_candles
+        attempts = {"count": 0}
+
+        async def flaky_get_candles(**kwargs):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise ConnectionError("WebSocket HTTP 500 handshake failure")
+            return await original(**kwargs)
+
+        client.get_candles = flaky_get_candles
+        async def no_wait(_seconds):
+            return None
+
+        monkeypatch.setattr("scripts.pocket_option_demo_backtest.asyncio.sleep", no_wait)
+        result = await fetch_paginated_candles(
+            client, "EURUSD", "NORMAL", "1m", 5,
+            max_request_attempts=3,
+        )
+
+        assert result["count"] == 5
+        assert result["pages_fetched"] == 2
+        assert attempts["count"] == 3
+
+    run(scenario())
+
+
+def test_fetch_paginated_candles_does_not_retry_non_connection_errors(monkeypatch):
+    async def scenario():
+        client = PagedClient([])
+        attempts = {"count": 0}
+
+        async def invalid_request(**kwargs):
+            attempts["count"] += 1
+            raise ValueError("Invalid symbol")
+
+        client.get_candles = invalid_request
+        with pytest.raises(ValueError, match="Invalid symbol"):
+            await fetch_paginated_candles(
+                client, "EURUSD", "NORMAL", "1m", 5,
+                max_request_attempts=4,
+            )
+        assert attempts["count"] == 1
+
+    run(scenario())
