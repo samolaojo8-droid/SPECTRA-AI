@@ -41,7 +41,7 @@ class AnalysisPipeline:
         try:
 
             # STEP 1: Retrieve market candles
-            market_data = await self.market_data.get_candles(
+            data_client = self.market_data\n\n            if data_client is None:\n                if str(market).strip().upper() == "OTC":\n                    from data.pocket_option_market_data import (\n                        PocketOptionMarketDataClient,\n                    )\n                    data_client = PocketOptionMarketDataClient()\n                else:\n                    data_client = MarketDataClient()\n\n            market_data = await data_client.get_candles(
                 symbol=symbol,
                 market=market,
                 timeframe=timeframe,
