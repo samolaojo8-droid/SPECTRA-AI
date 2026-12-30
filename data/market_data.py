@@ -191,7 +191,7 @@ class MarketDataClient:
         client = None
         authenticated = asyncio.Event()
         history_received = asyncio.Event()
-        history_result = {"candles": None}
+        history_result = {"candles": None, "error": None}
 
         async def on_connect():
             authorization = AuthorizationData.model_validate({
@@ -214,29 +214,33 @@ class MarketDataClient:
             if str(response_asset) != str(requested_asset) or int(response_period or 0) != timeframe_seconds:
                 return
 
-            rows = getattr(data, "data", None)
-            if not isinstance(rows, (list, tuple)):
-                raise MarketDataError("Pocket Option returned an invalid history collection.")
+            try:
+                rows = getattr(data, "data", None)
+                if not isinstance(rows, (list, tuple)):
+                    raise MarketDataError("Pocket Option returned an invalid history collection.")
 
-            normalized = []
-            for row in rows:
-                item = {
-                    "time": getattr(row, "time", None),
-                    "open": getattr(row, "open", None),
-                    "high": getattr(row, "high", None),
-                    "low": getattr(row, "low", None),
-                    "close": getattr(row, "close", None),
-                    "volume": getattr(row, "volume", None),
-                }
-                normalized.append(self._validate_candle(item))
+                normalized = []
+                for row in rows:
+                    item = {
+                        "time": getattr(row, "time", None),
+                        "open": getattr(row, "open", None),
+                        "high": getattr(row, "high", None),
+                        "low": getattr(row, "low", None),
+                        "close": getattr(row, "close", None),
+                        "volume": getattr(row, "volume", None),
+                    }
+                    normalized.append(self._validate_candle(item))
 
-            normalized.sort(key=lambda item: item["time"])
-            timestamps = [item["time"] for item in normalized]
-            if len(timestamps) != len(set(timestamps)):
-                raise MarketDataError("Duplicate timestamps detected.")
+                normalized.sort(key=lambda item: item["time"])
+                timestamps = [item["time"] for item in normalized]
+                if len(timestamps) != len(set(timestamps)):
+                    raise MarketDataError("Duplicate timestamps detected.")
 
-            history_result["candles"] = normalized[-limit:]
-            history_received.set()
+                history_result["candles"] = normalized[-limit:]
+            except Exception as exc:
+                history_result["error"] = exc
+            finally:
+                history_received.set()
 
         try:
             client = factory()
@@ -256,6 +260,12 @@ class MarketDataClient:
             )
             await client.emit.load_history_period(request)
             await asyncio.wait_for(history_received.wait(), timeout=self.timeout)
+
+            if history_result.get("error") is not None:
+                error = history_result["error"]
+                if isinstance(error, MarketDataError):
+                    raise error
+                raise MarketDataError("Pocket Option returned invalid historical candle data.") from error
 
             candles = history_result["candles"]
             if candles is None:
