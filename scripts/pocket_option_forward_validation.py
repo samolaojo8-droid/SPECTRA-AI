@@ -133,7 +133,7 @@ async def collect_forward_candles(
 
     candles = list(warmup)
     warmup_last_time = int(warmup[-1]["time"])
-    forward_start_time = warmup_last_time + 60
+    forward_start_time = warmup_last_time + 120
     target_future_candles = duration_minutes + 1
     deadline = clock() + duration_minutes * 60 + 15 * 60
 
