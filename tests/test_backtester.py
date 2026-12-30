@@ -69,50 +69,25 @@ class FakeStrategy:
 class FakeExpiration:
     """Controlled expiration engine for isolated backtester tests."""
 
-    def evaluate_all(
+    def evaluate(
         self,
         candles,
         signal,
         signal_time,
+        expiration,
         candle_seconds=60,
     ):
-        return [
-            {
-                "expiration": "30s",
-                "result": "WIN",
-                "entry_price": 100,
-                "exit_price": 101,
-                "status": "EVALUATED",
-            },
-            {
-                "expiration": "1m",
-                "result": "LOSS",
-                "entry_price": 100,
-                "exit_price": 99,
-                "status": "EVALUATED",
-            },
-            {
-                "expiration": "2m",
-                "result": "PUSH",
-                "entry_price": 100,
-                "exit_price": 100,
-                "status": "EVALUATED",
-            },
-            {
-                "expiration": "3m",
-                "result": None,
-                "entry_price": 100,
-                "exit_price": None,
-                "status": "UNAVAILABLE",
-            },
-            {
-                "expiration": "5m",
-                "result": "WIN",
-                "entry_price": 100,
-                "exit_price": 102,
-                "status": "EVALUATED",
-            },
-        ]
+        assert expiration == "1m"
+        from engine.expiration import ExpirationResult
+
+        return ExpirationResult(
+            signal=signal,
+            expiration=expiration,
+            status="EVALUATED",
+            entry_price=100,
+            exit_price=99,
+            result="LOSS",
+        )
 
 
 @pytest.fixture
@@ -444,16 +419,15 @@ def test_historical_history_grows_one_candle_at_a_time(backtester):
 
 # EXPIRATION RESULTS
 
-def test_generates_five_expiration_results(backtester):
+def test_generates_only_one_minute_expiration_result_per_signal(backtester):
     result = backtester.run(
         make_candles(),
         "EURUSD",
         "NORMAL",
     )
 
-    assert len(result["results"]) == (
-        result["signals_generated"] * 5
-    )
+    assert len(result["results"]) == result["signals_generated"]
+    assert {record["expiration"] for record in result["results"]} == {"1m"}
 
 
 def test_records_contain_required_fields(backtester):
