@@ -33,6 +33,30 @@ def test_accepts_valid_candles():
     )
 
 
+def test_accepts_valid_dataframe_input():
+    dataframe = pd.DataFrame(make_candles())
+
+    result = IndicatorEngine.validate_candles(dataframe)
+
+    assert len(result) == 100
+    assert result.equals(dataframe.reset_index(drop=True))
+
+
+def test_rejects_empty_dataframe():
+    with pytest.raises(ValueError, match="At least 60"):
+        IndicatorEngine.validate_candles(pd.DataFrame())
+
+
+def test_rejects_dataframe_with_insufficient_candles():
+    with pytest.raises(ValueError, match="At least 60"):
+        IndicatorEngine.validate_candles(pd.DataFrame(make_candles(59)))
+
+
+def test_rejects_none_candles():
+    with pytest.raises(ValueError, match="At least 60"):
+        IndicatorEngine.validate_candles(None)
+
+
 def test_rejects_insufficient_candles():
     with pytest.raises(ValueError, match="At least 60"):
         IndicatorEngine.validate_candles(make_candles(59))
@@ -364,3 +388,11 @@ def test_analyze_price_matches_latest_close():
 def test_analyze_rejects_insufficient_history():
     with pytest.raises(ValueError, match="At least 60"):
         IndicatorEngine.analyze(make_candles(50))
+
+
+def test_analyze_accepts_dataframe_input():
+    dataframe = pd.DataFrame(make_candles())
+
+    result = IndicatorEngine.analyze(dataframe)
+
+    assert result["candles_analyzed"] == 100
