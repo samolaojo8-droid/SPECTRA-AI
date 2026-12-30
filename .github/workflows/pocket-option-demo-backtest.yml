@@ -8,6 +8,7 @@ on:
       - '.github/workflows/pocket-option-demo-backtest.yml'
       - 'scripts/pocket_option_demo_backtest.py'
       - 'engine/backtester.py'
+      - 'research/trade_autopsy.py'
       - 'data/market_data.py'
   workflow_dispatch:
     inputs:
