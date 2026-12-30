@@ -60,7 +60,7 @@ class PocketOptionMarketDataClient:
             "region": Regions.DEMO,
             "asset": Asset.EURUSD_otc,
             "authorization": AuthorizationData,
-            "request": LoadHistoryPeriodRequest,
+            "request": LoadHistoryPeriodRequest,\n            "default_init": default_init,
         }
 
     @staticmethod
