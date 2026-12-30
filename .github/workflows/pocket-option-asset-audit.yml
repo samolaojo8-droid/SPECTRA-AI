@@ -1,0 +1,67 @@
+name: Pocket Option DEMO Asset Audit
+
+on:
+  push:
+    branches:
+      - integration/binaryoptionstoolsv2
+    paths:
+      - '.github/workflows/pocket-option-asset-audit.yml'
+      - 'scripts/pocket_option_asset_audit.py'
+      - 'data/market_data.py'
+  workflow_dispatch:
+    inputs:
+      candle_limit:
+        description: "1-minute DEMO candles to request per asset"
+        required: true
+        default: "100"
+        type: choice
+        options:
+          - "100"
+          - "200"
+          - "500"
+
+permissions:
+  contents: read
+
+jobs:
+  asset-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/binaryoptionstoolsv2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run read-only DEMO asset audit
+        env:
+          AUDIT_LIMIT: ${{ inputs.candle_limit || '100' }}
+        run: |
+          python scripts/pocket_option_asset_audit.py \
+            --limit "$AUDIT_LIMIT" \
+            --output-dir "artifacts/asset-audit"
+
+      - name: Upload asset audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-pocket-option-asset-audit-${{ github.run_id }}
+          path: artifacts/asset-audit/
+          if-no-files-found: warn
+          retention-days: 30
