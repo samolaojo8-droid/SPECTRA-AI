@@ -1,0 +1,109 @@
+name: SPECTRA Strategy Research v2 (DEMO)
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: "Pocket Option asset to research"
+        required: true
+        default: "EURUSD"
+        type: choice
+        options:
+          - EURUSD
+          - GBPUSD
+          - USDJPY
+          - AUDUSD
+          - EURJPY
+          - GBPJPY
+          - USDCAD
+          - NZDUSD
+          - EURUSD_otc
+          - GBPUSD_otc
+          - USDJPY_otc
+      market:
+        description: "Venue for the selected asset"
+        required: true
+        default: "NORMAL"
+        type: choice
+        options:
+          - NORMAL
+          - OTC
+      candle_limit:
+        description: "Historical sample size"
+        required: true
+        default: "5000"
+        type: choice
+        options:
+          - "500"
+          - "1000"
+          - "2000"
+          - "5000"
+      payout:
+        description: "Observed net payout ratio (leave blank if unknown; e.g. 0.80)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  strategy-research-v2:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout research branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || 'integration/binaryoptionstoolsv2' }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Validate DEMO-only configuration
+        run: |
+          test -n "$PO_SESSION"
+          test -n "$PO_UID"
+          test "$PO_IS_DEMO" = "1"
+          echo "DEMO credentials present; execution remains disabled."
+
+      - name: Run three-family Strategy Research v2 comparison
+        env:
+          RESEARCH_SYMBOL: ${{ inputs.symbol }}
+          RESEARCH_MARKET: ${{ inputs.market }}
+          RESEARCH_LIMIT: ${{ inputs.candle_limit }}
+          RESEARCH_PAYOUT: ${{ inputs.payout }}
+        run: |
+          ARGS=(
+            --symbol "$RESEARCH_SYMBOL"
+            --market "$RESEARCH_MARKET"
+            --timeframe "1m"
+            --limit "$RESEARCH_LIMIT"
+            --output-dir "artifacts/strategy-research-v2"
+          )
+          if [ -n "$RESEARCH_PAYOUT" ]; then
+            ARGS+=(--payout "$RESEARCH_PAYOUT")
+          fi
+          python scripts/pocket_option_strategy_research_v2.py "${ARGS[@]}"
+
+      - name: Upload comparison reports and shared dataset
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-strategy-research-v2-${{ github.run_id }}
+          path: artifacts/strategy-research-v2/
+          if-no-files-found: warn
+          retention-days: 30
