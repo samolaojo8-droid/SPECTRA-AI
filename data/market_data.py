@@ -1,16 +1,11 @@
-"""Pocket Option historical market data via BinaryOptionsToolsV2.
-
-This module is strictly read-only. It retrieves demo-account candles and
-never exposes order placement or execution methods.
-"""
+"""Read-only Pocket Option DEMO historical candle retrieval."""
+import asyncio
 import logging
 import math
 import os
 
 from datetime import datetime, timezone
 from typing import Optional
-
-from BinaryOptionsToolsV2 import PocketOptionAsync
 
 
 logger = logging.getLogger("SPECTRA.DATA")
@@ -21,7 +16,7 @@ class MarketDataError(Exception):
 
 
 class MarketDataClient:
-    PROVIDER = "BinaryOptionsToolsV2"
+    PROVIDER = "pocket-option"
 
     TIMEFRAMES = {
         "5s": 5, "15s": 15, "30s": 30,
@@ -32,17 +27,26 @@ class MarketDataClient:
 
     def __init__(
         self,
-        ssid: Optional[str] = None,
+        session: Optional[str] = None,
+        uid: Optional[str] = None,
+        is_demo: Optional[str] = None,
         timeout: float = 30.0,
         client_factory=None,
     ):
-        self.ssid = (ssid if ssid is not None else os.getenv("PO_SSID", "")).strip()
+        # Credentials are read only from the explicitly DEMO-scoped variables.
+        self.session = (session if session is not None else os.getenv("PO_SESSION", "")).strip()
+        self.uid = (uid if uid is not None else os.getenv("PO_UID", "")).strip()
+        self.is_demo = (is_demo if is_demo is not None else os.getenv("PO_IS_DEMO", "")).strip()
         self.timeout = timeout
-        self.client_factory = client_factory or PocketOptionAsync
+        self.client_factory = client_factory
 
     def _validate_configuration(self):
-        if not self.ssid:
-            raise MarketDataError("PO_SSID is not configured.")
+        if not self.session:
+            raise MarketDataError("PO_SESSION is not configured.")
+        if not self.uid or not self.uid.isdigit():
+            raise MarketDataError("PO_UID is missing or invalid.")
+        if self.is_demo != "1":
+            raise MarketDataError("Refusing historical data access: PO_IS_DEMO must equal 1.")
         if (
             isinstance(self.timeout, bool)
             or not isinstance(self.timeout, (int, float))
@@ -64,8 +68,8 @@ class MarketDataClient:
     def _validate_symbol(symbol):
         if not isinstance(symbol, str):
             raise MarketDataError("Invalid symbol.")
-        symbol = symbol.strip()
-        if not symbol or len(symbol) > 40:
+        symbol = symbol.strip().upper()
+        if not symbol or len(symbol) > 40 or not symbol.replace("_", "").isalnum():
             raise MarketDataError("Invalid symbol.")
         return symbol
 
@@ -96,6 +100,10 @@ class MarketDataClient:
         if is_otc_suffix:
             raise MarketDataError("An OTC symbol cannot be requested from the NORMAL market.")
         return value
+
+    @staticmethod
+    def _enum_value(value):
+        return getattr(value, "value", value)
 
     @staticmethod
     def _validate_candle(candle):
@@ -141,25 +149,6 @@ class MarketDataClient:
                 missing_bars += missing
         return {"runs": runs, "missingBars": missing_bars}
 
-    async def _open_client(self):
-        self._validate_configuration()
-        client = self.client_factory(self.ssid)
-        try:
-            await client.wait_for_assets(timeout=self.timeout)
-            if not client.is_connected():
-                raise MarketDataError("Pocket Option demo data connection is unavailable.")
-            if not client.is_ssid_valid():
-                raise MarketDataError("Pocket Option demo session is invalid; refresh the demo session.")
-            if not client.is_demo():
-                raise MarketDataError("Refusing market-data access: the connected account is not DEMO.")
-            return client
-        except Exception:
-            try:
-                await client.shutdown()
-            except Exception:
-                logger.warning("Provider client cleanup failed after initialization error.")
-            raise
-
     async def get_candles(
         self,
         symbol,
@@ -177,29 +166,107 @@ class MarketDataClient:
         ):
             raise MarketDataError("Invalid before timestamp.")
 
-        asset = self._provider_symbol(symbol, market)
-        client = None
+        self._validate_configuration()
+        provider_symbol = self._provider_symbol(symbol, market)
+
         try:
-            client = await self._open_client()
-            raw_candles = await client.candles(
-                asset,
-                timeframe_seconds,
-                count=limit,
-                end_time=before,
+            from pocket_option import PocketOptionClient
+            from pocket_option.constants import Regions
+            from pocket_option.models import (
+                Asset,
+                AuthorizationData,
+                LoadHistoryPeriodRequest,
             )
-            if not isinstance(raw_candles, (list, tuple)):
-                raise MarketDataError("Provider returned an invalid candle collection.")
-            candles = [self._validate_candle(item) for item in raw_candles]
-            candles.sort(key=lambda item: item["time"])
-            timestamps = [item["time"] for item in candles]
+        except ImportError as exc:
+            raise MarketDataError("The pocket-option SDK is not installed.") from exc
+
+        try:
+            asset = getattr(Asset, provider_symbol)
+        except AttributeError as exc:
+            raise MarketDataError(
+                f"Pocket Option SDK does not support asset {provider_symbol}."
+            ) from exc
+
+        factory = self.client_factory or PocketOptionClient
+        client = None
+        authenticated = asyncio.Event()
+        history_received = asyncio.Event()
+        history_result = {"candles": None}
+
+        async def on_connect():
+            authorization = AuthorizationData.model_validate({
+                "session": self.session,
+                "isDemo": 1,
+                "uid": int(self.uid),
+                "platform": 2,
+                "isFastHistory": True,
+                "isOptimized": True,
+            })
+            await client.emit.auth(authorization)
+
+        async def on_success_auth(_data):
+            authenticated.set()
+
+        async def on_history(data):
+            response_asset = self._enum_value(getattr(data, "asset", None))
+            requested_asset = self._enum_value(asset)
+            response_period = getattr(data, "period", None)
+            if str(response_asset) != str(requested_asset) or int(response_period or 0) != timeframe_seconds:
+                return
+
+            rows = getattr(data, "data", None)
+            if not isinstance(rows, (list, tuple)):
+                raise MarketDataError("Pocket Option returned an invalid history collection.")
+
+            normalized = []
+            for row in rows:
+                item = {
+                    "time": getattr(row, "time", None),
+                    "open": getattr(row, "open", None),
+                    "high": getattr(row, "high", None),
+                    "low": getattr(row, "low", None),
+                    "close": getattr(row, "close", None),
+                    "volume": getattr(row, "volume", None),
+                }
+                normalized.append(self._validate_candle(item))
+
+            normalized.sort(key=lambda item: item["time"])
+            timestamps = [item["time"] for item in normalized]
             if len(timestamps) != len(set(timestamps)):
                 raise MarketDataError("Duplicate timestamps detected.")
+
+            history_result["candles"] = normalized[-limit:]
+            history_received.set()
+
+        try:
+            client = factory()
+            client.on.connect(on_connect)
+            client.on.success_auth(on_success_auth)
+            client.on.load_history_period_fast(on_history)
+
+            await client.connect(Regions.DEMO)
+            await asyncio.wait_for(authenticated.wait(), timeout=self.timeout)
+
+            request = LoadHistoryPeriodRequest(
+                asset=asset,
+                index=None,
+                time=float(before if before is not None else int(datetime.now(timezone.utc).timestamp())),
+                offset=limit,
+                period=timeframe_seconds,
+            )
+            await client.emit.load_history_period(request)
+            await asyncio.wait_for(history_received.wait(), timeout=self.timeout)
+
+            candles = history_result["candles"]
+            if candles is None:
+                raise MarketDataError("Pocket Option did not return historical candles.")
+
             gaps = self._detect_gaps(candles, timeframe_seconds)
             return {
                 "status": "SUCCESS",
                 "provider": self.PROVIDER,
                 "symbol": symbol,
-                "provider_symbol": asset,
+                "provider_symbol": provider_symbol,
                 "market": market,
                 "timeframe": timeframe,
                 "timeframe_seconds": timeframe_seconds,
@@ -212,15 +279,17 @@ class MarketDataClient:
             }
         except MarketDataError:
             raise
+        except asyncio.TimeoutError as exc:
+            logger.warning("Pocket Option history request timed out.")
+            raise MarketDataError("Pocket Option historical candle request timed out.") from exc
         except Exception as exc:
-            # Do not log or include SSID/session material in exception text.
             logger.warning("Pocket Option historical candle request failed (%s).", type(exc).__name__)
             raise MarketDataError(
-                f"BinaryOptionsToolsV2 historical candle request failed ({type(exc).__name__})."
+                f"Pocket Option historical candle request failed ({type(exc).__name__})."
             ) from exc
         finally:
             if client is not None:
                 try:
                     await client.shutdown()
                 except Exception:
-                    logger.warning("Provider client shutdown reported an error.")
+                    logger.warning("Pocket Option client shutdown reported an error.")
