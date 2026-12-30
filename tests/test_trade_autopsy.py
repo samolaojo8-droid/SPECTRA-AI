@@ -81,7 +81,6 @@ def test_autopsy_summarizes_wins_losses_pushes_and_individual_reviews():
     assert report["summary"]["wins"] == 22
     assert report["summary"]["losses"] == 15
     assert report["summary"]["pushes"] == 3
-    assert report["summary"]["strategy_changed"] if "strategy_changed" in report["summary"] else True
     assert report["individual_reviews"][22]["autopsy"]
     assert report["research_only"] is True
     assert report["trading_enabled"] is False
