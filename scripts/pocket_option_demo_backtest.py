@@ -27,7 +27,7 @@ def parse_args():
         description="Pocket Option DEMO historical signal-quality research."
     )
     parser.add_argument("--symbol", default="EURUSD")
-    parser.add_argument("--market", choices=("OTC", "NORMAL"), default="OTC")
+    parser.add_argument("--market", choices=("OTC", "NORMAL"), default="NORMAL")
     parser.add_argument("--timeframe", choices=("1m",), default="1m")
     parser.add_argument("--limit", type=int, default=5000)
     parser.add_argument("--output-dir", type=Path, default=Path("artifacts/demo-backtest"))
