@@ -20,8 +20,14 @@ on:
           - EURUSD
           - GBPUSD
           - USDJPY
+          - USDCHF
+          - USDCAD
           - AUDUSD
+          - NZDUSD
           - EURJPY
+          - GBPJPY
+          - EURGBP
+          - AUDJPY
       market:
         description: "Market venue"
         required: true
