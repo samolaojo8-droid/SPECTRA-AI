@@ -115,7 +115,7 @@ def test_market_button():
     run_async(main.button_handler(update, context))
 
     message = (
-        update.callback_query.message.reply_text.await_args.args[0]
+        update.callback_query.message.edit_text.await_args.args[0]
     )
 
     assert "MARKET OVERVIEW" in message
@@ -130,7 +130,7 @@ def test_history_button():
     run_async(main.button_handler(update, context))
 
     message = (
-        update.callback_query.message.reply_text.await_args.args[0]
+        update.callback_query.message.edit_text.await_args.args[0]
     )
 
     assert "SIGNAL HISTORY" in message
@@ -144,7 +144,7 @@ def test_settings_button():
     run_async(main.button_handler(update, context))
 
     message = (
-        update.callback_query.message.reply_text.await_args.args[0]
+        update.callback_query.message.edit_text.await_args.args[0]
     )
 
     assert "SETTINGS" in message
@@ -159,7 +159,7 @@ def test_unknown_button():
     run_async(main.button_handler(update, context))
 
     message = (
-        update.callback_query.message.reply_text.await_args.args[0]
+        update.callback_query.message.edit_text.await_args.args[0]
     )
 
     assert message == "Unknown command."
@@ -173,7 +173,7 @@ def test_all_buttons_return_to_main_menu():
         run_async(main.button_handler(update, context))
 
         kwargs = (
-            update.callback_query.message.reply_text.await_args.kwargs
+            update.callback_query.message.edit_text.await_args.kwargs
         )
 
         assert kwargs["reply_markup"] is not None
