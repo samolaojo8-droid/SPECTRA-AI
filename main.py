@@ -442,14 +442,28 @@ async def button_handler(
                 return
 
             result = await run_analysis(symbol=symbol, market=market)
-            retrieved_at = catalog["retrieved_at"]
+
+            # Refresh payout after candle analysis so delivery uses a current snapshot.
+            final_catalog = await PocketOptionCatalog().fetch()
+            final_matching = filter_catalog(final_catalog, market, minimum, maximum)
+            final_asset = next(
+                (item for item in final_matching if item["symbol"] == symbol),
+                None,
+            )
+            if final_asset is None:
+                await processing.edit_text(
+                    f"ANALYSIS WITHHELD\\n\\n{symbol} no longer meets the selected market and payout range. No signal is being presented."
+                )
+                return
+
+            retrieved_at = final_catalog["retrieved_at"]
             age_seconds = max(
                 0.0,
                 (datetime.now(timezone.utc) - datetime.fromisoformat(retrieved_at)).total_seconds(),
             )
             if age_seconds > 60:
                 await processing.edit_text(
-                    f"ANALYSIS WITHHELD\n\nThe payout snapshot became stale ({age_seconds:.0f} seconds old). No signal is being presented. Please analyze the asset again."
+                    f"ANALYSIS WITHHELD\\n\\nThe final payout snapshot is stale ({age_seconds:.0f} seconds old). No signal is being presented. Please analyze the asset again."
                 )
                 return
 
@@ -477,7 +491,7 @@ async def button_handler(
                 f"Status: RESEARCH ONLY — NOT A PRODUCTION SIGNAL"
             )
             payout_text = (
-                f"\n\nVerified payout: {asset['payout_percent']}%"
+                f"\n\nVerified payout: {final_asset['payout_percent']}%"
                 f"\nPayout retrieved: {retrieved_at}"
                 f"\nMarket: {market}"
             )
