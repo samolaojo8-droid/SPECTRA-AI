@@ -13,12 +13,15 @@ class Backtester:
         self,
         minimum_history=60,
         minimum_score=80,
+        strategy_engine=None,
+        extended_indicators=False,
     ):
         self.minimum_history = minimum_history
         self.minimum_score = minimum_score
 
         self.indicators = IndicatorEngine()
-        self.strategy = StrategyEngine()
+        self.strategy = strategy_engine or StrategyEngine()
+        self.extended_indicators = bool(extended_indicators)
         self.expiration = ExpirationEngine()
 
     @staticmethod
@@ -114,8 +117,10 @@ class Backtester:
 
             try:
 
-                indicator_data = self.indicators.analyze(
-                    candle_data
+                indicator_data = (
+                    self.indicators.analyze_extended(candle_data)
+                    if self.extended_indicators
+                    else self.indicators.analyze(candle_data)
                 )
 
                 decision = self.strategy.analyze(
