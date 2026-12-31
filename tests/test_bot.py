@@ -353,9 +353,9 @@ def test_quick_scan_delivers_multiple_candidates_sequentially_with_fresh_analysi
     signal_messages = [message for message in messages if "FRESH SIGNAL" in message]
     assert len(signal_messages) == 2
     assert "CALL / BUY" in signal_messages[0]
-    assert "Pocket Option live price: 1.10125" in signal_messages[0]
+    assert "Live price: 1.10125" in signal_messages[0]
     assert "PUT / SELL" in signal_messages[1]
-    assert "Pocket Option live price: 1.10125" in signal_messages[1]
+    assert "Live price: 1.10125" in signal_messages[1]
     assert "QUICK SCAN QUEUE FINISHED" in messages[-1]
 
     # Each issued signal must reference a one-minute entry-to-expiry interval.
@@ -363,8 +363,8 @@ def test_quick_scan_delivers_multiple_candidates_sequentially_with_fresh_analysi
     from datetime import datetime, timedelta
 
     for message in signal_messages:
-        entry = re.search(r"Entry window opens: (\d{2}:\d{2}:\d{2}) UTC", message)
-        expiry = re.search(r"Expiry reference: (\d{2}:\d{2}:\d{2}) UTC", message)
+        entry = re.search(r"Entry: (\d{2}:\d{2}:\d{2}) UTC", message)
+        expiry = re.search(r"Expiry: (\d{2}:\d{2}:\d{2}) UTC", message)
         assert entry and expiry
         entry_time = datetime.strptime(entry.group(1), "%H:%M:%S")
         expiry_time = datetime.strptime(expiry.group(1), "%H:%M:%S")
