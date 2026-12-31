@@ -101,7 +101,7 @@ class PocketOptionCatalog:
                 # Mirror MarketDataClient._provider_symbol exactly so the
                 # catalogue never offers a symbol its candle adapter rejects.
                 normalized_symbol = symbol.strip().upper()
-                if market_is_otc := is_otc:
+                if is_otc:
                     base_symbol = (
                         normalized_symbol[:-4]
                         if normalized_symbol.endswith("_OTC")
