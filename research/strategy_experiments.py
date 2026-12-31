@@ -76,48 +76,51 @@ def _sort_and_deduplicate(records: list[dict[str, Any]], expiry_seconds: int):
     return kept, excluded
 
 
-def _candidate_rules() -> list[tuple[str, str, Callable[[dict[str, Any]], bool]]]:
-    # These are fixed hypotheses, not fitted thresholds. A row returning
-    # False is excluded from that experiment only.
-    return [
-        (
-            "SELL_RSI_AT_LEAST_40",
-            "Exclude SELL observations with RSI14 below 40.",
-            lambda row: not (
-                row.get("signal") == "SELL"
-                and (_diagnostic(row, "rsi14") is not None)
-                and _diagnostic(row, "rsi14") < 40.0
-            ),
-        ),
-        (
-            "ENTRY_EXTENSION_AT_MOST_0_75_ATR",
-            "Exclude observations more than 0.75 ATR from EMA20.",
-            lambda row: (
-                _diagnostic(row, "price_distance_from_ema20_atr") is not None
-                and abs(_diagnostic(row, "price_distance_from_ema20_atr")) <= 0.75
-            ),
-        ),
-        (
-            "CLEAR_TREND_ONLY",
-            "Keep only observations classified as trending up or trending down.",
-            lambda row: (row.get("diagnostics") or {}).get("regime")
-            in ("TRENDING_UP", "TRENDING_DOWN"),
-        ),
-        (
-            "COMBINED_SELL_RSI_AND_ENTRY_EXTENSION",
-            "Apply both the SELL RSI floor and EMA20 entry-extension limit.",
-            lambda row: (
-                not (
-                    row.get("signal") == "SELL"
-                    and _diagnostic(row, "rsi14") is not None
-                    and _diagnostic(row, "rsi14") < 40.0
-                )
-                and _diagnostic(row, "price_distance_from_ema20_atr") is not None
-                and abs(_diagnostic(row, "price_distance_from_ema20_atr")) <= 0.75
-            ),
-        ),
-    ]
+def _directional_macd_pass(row: dict[str, Any]) -> bool:
+    macd = _diagnostic(row, "macd")
+    signal_line = _diagnostic(row, "macd_signal")
+    if macd is None or signal_line is None:
+        return False
+    return macd > signal_line if row.get("signal") == "BUY" else (
+        macd < signal_line if row.get("signal") == "SELL" else False
+    )
 
+
+def _bollinger_position_pass(row: dict[str, Any]) -> bool:
+    price = _diagnostic(row, "price")
+    middle = _diagnostic(row, "bollinger_middle")
+    upper = _diagnostic(row, "bollinger_upper")
+    lower = _diagnostic(row, "bollinger_lower")
+    if None in (price, middle, upper, lower):
+        return False
+    return middle <= price <= upper if row.get("signal") == "BUY" else (
+        lower <= price <= middle if row.get("signal") == "SELL" else False
+    )
+
+
+def _candidate_rules() -> list[tuple[str, str, Callable[[dict[str, Any]], bool]]]:
+    """Predeclared 2^3 ablation matrix over the three added indicators.
+
+    Every candidate starts from the same already-qualified four-component
+    baseline records. Added indicators only filter those baseline signals;
+    they do not create new signals or alter the baseline strategy.
+    """
+    adx = lambda row: (
+        _diagnostic(row, "adx14") is not None
+        and _diagnostic(row, "adx14") >= 20.0
+    )
+    macd = _directional_macd_pass
+    bollinger = _bollinger_position_pass
+    return [
+        ("A_BASELINE_4", "Unfiltered original four-component baseline.", lambda row: True),
+        ("B_BASELINE_PLUS_ADX", "Original baseline filtered by ADX14 >= 20.", adx),
+        ("C_BASELINE_PLUS_MACD", "Original baseline filtered by direction-aligned MACD (12,26,9).", macd),
+        ("D_BASELINE_PLUS_BOLLINGER", "Original baseline filtered by directional Bollinger position (20,2).", bollinger),
+        ("E_BASELINE_PLUS_ADX_MACD", "Original baseline filtered by ADX14 and direction-aligned MACD.", lambda row: adx(row) and macd(row)),
+        ("F_BASELINE_PLUS_ADX_BOLLINGER", "Original baseline filtered by ADX14 and directional Bollinger position.", lambda row: adx(row) and bollinger(row)),
+        ("G_BASELINE_PLUS_MACD_BOLLINGER", "Original baseline filtered by direction-aligned MACD and directional Bollinger position.", lambda row: macd(row) and bollinger(row)),
+        ("H_BASELINE_PLUS_ALL_3", "Original baseline filtered by ADX14, MACD and Bollinger Bands.", lambda row: adx(row) and macd(row) and bollinger(row)),
+    ]
 
 class StrategyExperimentEngine:
     """Compare fixed research hypotheses without modifying signal generation."""
@@ -212,6 +215,10 @@ class StrategyExperimentEngine:
                 "candidate_excluded_from_later_segment": (
                     len(test_diagnostics) - len(test_selected)
                 ),
+                "signal_retention_percent": (
+                    round(100 * len(test_selected) / len(test_diagnostics), 2)
+                    if test_diagnostics else None
+                ),
                 "adoption": "NOT_ALLOWED_BY_THIS_REPORT",
             })
 
@@ -243,6 +250,13 @@ class StrategyExperimentEngine:
                 "purge_boundary_overlap_detected": purged_train,
                 "pushes_excluded_from_win_rate": True,
                 "missing_diagnostics_excluded_from_comparisons": True,
+            "ablation_design": "ALL_EIGHT_VARIANTS_FILTER_THE_SAME_ORIGINAL_FOUR_COMPONENT_SIGNAL_RECORDS",
+            "added_indicator_hypotheses": {
+                "ADX14": "ADX >= 20",
+                "MACD": "MACD line above signal for BUY; below signal for SELL",
+                "Bollinger_20_2": "BUY price between middle and upper band; SELL price between lower and middle band",
+            },
+            "baseline_variant_included": True,
             },
             "baseline": {
                 "training": _stats(train_diagnostics),
@@ -250,6 +264,7 @@ class StrategyExperimentEngine:
                 "all_non_overlapping_records": _stats(valid),
             },
             "experiments": experiments,
+            "variant_count_including_baseline": len(experiments),
             "decision": (
                 "NO_FILTER_ADOPTED. Run the fixed experiments on a newly collected, "
                 "chronologically later dataset before considering a strategy change."
