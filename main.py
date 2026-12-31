@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 
@@ -359,29 +360,23 @@ async def button_handler(
             minimum_payout = quick_scan_min_payout()
         except ValueError as exc:
             await query.message.edit_text(
-                f"QUICK SCAN CONFIGURATION ERROR\n\n{exc}",
+                f"QUICK SCAN CONFIGURATION ERROR\\n\\n{exc}",
                 reply_markup=main_menu(),
             )
             return
 
         processing = await query.message.edit_text(
-            "⚡ SPECTRA QUICK SCAN STARTED\n\n"
-            "Checking NORMAL and OTC markets.\n"
-            f"Minimum verified payout: {minimum_payout}%\n"
-            "The original four-component strategy remains unchanged.\n\n"
-            "This can take a few minutes. No orders are placed."
+            "⚡ SPECTRA QUICK SCAN STARTED\\n\\n"
+            "Scanning NORMAL + OTC for all qualified assets.\\n"
+            f"Minimum verified payout: {minimum_payout}%\\n"
+            "Timeframe: 1 minute | Expiration: 1 minute\\n"
+            "Signals are delivered sequentially. DEMO / READ-ONLY."
         )
         try:
             catalog = await PocketOptionCatalog().fetch()
             catalog_time = datetime.fromisoformat(catalog["retrieved_at"])
-            catalog_age = max(
-                0.0,
-                (datetime.now(timezone.utc) - catalog_time).total_seconds(),
-            )
-            if catalog_age > 60:
-                raise CatalogError(
-                    "The initial asset/payout catalogue is stale. Please run QUICK SCAN again."
-                )
+            if (datetime.now(timezone.utc) - catalog_time).total_seconds() > 60:
+                raise CatalogError("The initial asset/payout catalogue is stale.")
 
             scan = await run_quick_scan(
                 catalog,
@@ -393,112 +388,175 @@ async def button_handler(
 
             if scan["assets_scanned"] == 0:
                 await processing.edit_text(
-                    "⚡ QUICK SCAN COMPLETE\n\n"
-                    "No supported, active assets with verified payout at or above "
-                    f"{minimum_payout}% were available.\n\n"
-                    "No signal generated."
+                    "⚡ QUICK SCAN COMPLETE\\n\\n"
+                    "No supported active assets with verified payout at or above "
+                    f"{minimum_payout}% were available.\\nNo signal generated.",
+                    reply_markup=main_menu(),
                 )
                 return
 
             if not scan["qualified"]:
                 await processing.edit_text(
-                    "⚡ QUICK SCAN COMPLETE\n\n"
-                    f"Markets scanned: NORMAL + OTC\n"
-                    f"Eligible assets checked: {scan['assets_scanned']}\n"
-                    f"Minimum verified payout: {minimum_payout}%\n"
-                    "Qualified setups: 0\n\n"
-                    "No asset satisfied all four baseline components.\n"
-                    "No signal generated. The strategy was not relaxed."
+                    "⚡ QUICK SCAN COMPLETE\\n\\n"
+                    f"Assets scanned: {scan['assets_scanned']}\\n"
+                    "Qualified setups: 0\\n"
+                    "No asset satisfied all four original strategy components.\\n"
+                    "The strategy was not relaxed.",
+                    reply_markup=main_menu(),
                 )
                 return
 
-            # Recheck payout and activity after the scan; never display a
-            # candidate against an expired or changed catalogue snapshot.
-            final_catalog = await PocketOptionCatalog().fetch()
-            final_time = datetime.fromisoformat(final_catalog["retrieved_at"])
-            final_age = max(
-                0.0,
-                (datetime.now(timezone.utc) - final_time).total_seconds(),
+            await processing.edit_text(
+                "⚡ QUICK SCAN FOUND QUALIFIED CANDIDATES\\n\\n"
+                f"Qualified candidates: {len(scan['qualified'])}\\n"
+                "Starting sequential preparation. I will send one asset at a time.\\n"
+                "Select each announced pair on Pocket Option. No READY button is required.\\n"
+                "A fresh analysis is performed after the 1-minute preparation interval."
             )
-            if final_age > 60:
-                raise CatalogError(
-                    "The final payout snapshot is stale. No candidate was displayed."
-                )
 
-            refreshed_candidates = []
-            for candidate in scan["qualified"]:
-                matching = filter_catalog(
-                    final_catalog,
-                    candidate["market"],
-                    minimum_payout,
-                    100,
+            delivered = 0
+            expired = 0
+            for index, candidate in enumerate(scan["qualified"], start=1):
+                # Refresh payout/activity immediately before asking the user
+                # to prepare this asset.
+                current_catalog = await PocketOptionCatalog().fetch()
+                current_time = datetime.fromisoformat(current_catalog["retrieved_at"])
+                if (datetime.now(timezone.utc) - current_time).total_seconds() > 60:
+                    await query.message.reply_text(
+                        f"⏸ Candidate {index} skipped: the payout catalogue is stale."
+                    )
+                    expired += 1
+                    continue
+
+                current_matches = filter_catalog(
+                    current_catalog, candidate["market"], minimum_payout, 100
                 )
-                current = next(
-                    (
-                        item for item in matching
-                        if item["symbol"] == candidate["symbol"]
-                    ),
+                current_asset = next(
+                    (item for item in current_matches
+                     if item["symbol"] == candidate["symbol"]),
                     None,
                 )
-                if current is not None:
-                    refreshed_candidates.append((candidate, current))
+                if current_asset is None:
+                    await query.message.reply_text(
+                        f"⏭ {candidate['symbol']} skipped: asset is inactive or payout "
+                        "is below the configured minimum."
+                    )
+                    expired += 1
+                    continue
 
-            refreshed_candidates.sort(
-                key=lambda pair: (
-                    -pair[1]["payout_percent"],
-                    pair[1]["market"],
-                    pair[1]["symbol"],
+                await query.message.reply_text(
+                    "🟡 SPECTRA — PREPARE ASSET\\n\\n"
+                    f"Queue: {index}/{len(scan['qualified'])}\\n"
+                    f"Pair: {candidate['symbol']}\\n"
+                    f"Market: {candidate['market']}\\n"
+                    f"Verified payout: {current_asset['payout_percent']}%\\n"
+                    "Chart timeframe: 1 minute\\n"
+                    "Expiration: 1 minute\\n\\n"
+                    "Select this pair now. I will automatically recheck it after "
+                    "the 1-minute preparation interval. No confirmation button needed."
                 )
-            )
-            winner = refreshed_candidates[0] if refreshed_candidates else None
 
-            if winner is None:
-                await processing.edit_text(
-                    "⚡ QUICK SCAN RESULT WITHHELD\n\n"
-                    "The qualified candidate no longer has a current verified payout "
-                    "or is no longer active.\n"
-                    "Please run QUICK SCAN again."
+                await asyncio.sleep(60)
+
+                # Re-evaluate the same pair using fresh market data. The
+                # initial scan result is never reused as an entry instruction.
+                fresh = await run_analysis(
+                    symbol=candidate["symbol"],
+                    market=candidate["market"],
                 )
-                return
+                checks = (fresh.get("strategy") or {}).get("checks") or {}
+                required = {"ema20", "ema50", "rsi14", "williams_fractals"}
+                checks_pass = (
+                    set(checks) == required
+                    and all(
+                        isinstance(checks.get(name), dict)
+                        and checks[name].get("passed") is True
+                        for name in required
+                    )
+                )
+                fresh_ok = (
+                    fresh.get("status") == "SUCCESS"
+                    and fresh.get("qualified") is True
+                    and fresh.get("signal_ready") is True
+                    and fresh.get("score") == 100
+                    and fresh.get("signal") in {"BUY", "SELL"}
+                    and checks_pass
+                )
 
-            candidate, current_asset = winner
-            direction = (
-                "🟢 CALL / BUY"
-                if candidate["signal"] == "BUY"
-                else "🔴 PUT / SELL"
-            )
-            await processing.edit_text(
-                "⚡ SPECTRA AI — QUICK SCAN\n\n"
-                "STATUS: QUALIFIED SETUP\n\n"
-                f"Asset: {candidate['symbol']}\n"
-                f"Market: {candidate['market']}\n"
-                f"Direction: {direction}\n"
-                f"Timeframe: {DEFAULT_TIMEFRAME}\n"
-                f"Expiration reference: {DEFAULT_EXPIRATION}\n"
-                f"Verified payout: {current_asset['payout_percent']}%\n\n"
-                "CONFLUENCE CHECKS\n"
-                "EMA 20 / EMA 50: PASSED\n"
-                "RSI 14: PASSED\n"
-                "Confirmed Williams Fractals: PASSED\n"
-                f"Confluence checklist: {candidate['score']}/100\n\n"
-                f"Assets scanned: {scan['assets_scanned']}\n"
-                f"Qualified candidates: {scan['qualified_count']}\n"
-                "Selection: Highest verified payout among qualified candidates.\n\n"
-                "⚠️ Payout ranking is not a win-probability estimate. "
-                "This is a research-only qualified setup, not proof of an edge.\n"
-                "Execution: DEMO / MANUAL ONLY\n"
-                "No orders are placed by SPECTRA-AI.",
+                # Recheck payout again after analysis. Never publish a
+                # directional signal if the candidate has become unavailable.
+                payout_catalog = await PocketOptionCatalog().fetch()
+                payout_time = datetime.fromisoformat(payout_catalog["retrieved_at"])
+                payout_fresh = (
+                    datetime.now(timezone.utc) - payout_time
+                ).total_seconds() <= 60
+                payout_matches_now = (
+                    filter_catalog(
+                        payout_catalog, candidate["market"], minimum_payout, 100
+                    )
+                    if payout_fresh else []
+                )
+                still_available = any(
+                    item["symbol"] == candidate["symbol"]
+                    for item in payout_matches_now
+                )
+
+                if not fresh_ok or not still_available:
+                    await query.message.reply_text(
+                        "🟠 SPECTRA — NO ENTRY\\n\\n"
+                        f"Pair: {candidate['symbol']} ({candidate['market']})\\n"
+                        "The fresh four-component setup did not remain qualified, "
+                        "or its payout/availability could not be revalidated.\\n"
+                        "Instruction: WAIT — do not use the earlier scan result."
+                    )
+                    expired += 1
+                    continue
+
+                # Entry is the next minute boundary after fresh analysis,
+                # not the moment this Telegram message happens to arrive.
+                now = datetime.now(timezone.utc)
+                entry_time = now.replace(second=0, microsecond=0) + __import__(
+                    "datetime"
+                ).timedelta(minutes=1)
+                expiry_time = entry_time + __import__("datetime").timedelta(minutes=1)
+                direction = (
+                    "🟢 CALL / BUY" if fresh["signal"] == "BUY"
+                    else "🔴 PUT / SELL"
+                )
+                await query.message.reply_text(
+                    "🟢 SPECTRA — FRESH SIGNAL\\n\\n"
+                    f"Pair: {candidate['symbol']}\\n"
+                    f"Market: {candidate['market']}\\n"
+                    f"Direction: {direction}\\n"
+                    "Chart timeframe: 1 minute\\n"
+                    "Expiration: 1 minute\\n"
+                    f"Entry window opens: {entry_time.strftime('%H:%M:%S')} UTC\\n"
+                    f"Expiry reference: {expiry_time.strftime('%H:%M:%S')} UTC\\n\\n"
+                    "ENTRY RULE: enter only at the stated next-candle open. "
+                    "If that time has passed, SKIP this signal; do not chase it.\\n"
+                    "All four original components passed on the fresh analysis.\\n"
+                    "Manual DEMO only — SPECTRA places no orders."
+                )
+                delivered += 1
+
+            await query.message.reply_text(
+                "🏁 QUICK SCAN QUEUE FINISHED\\n\\n"
+                f"Qualified candidates found: {len(scan['qualified'])}\\n"
+                f"Fresh directional signals delivered: {delivered}\\n"
+                f"Skipped / invalidated: {expired}\\n"
+                "No trades were executed. Run QUICK SCAN again for a new queue.",
                 reply_markup=main_menu(),
             )
+
         except (CatalogError, MarketDataError, ValueError) as exc:
-            await processing.edit_text(
-                f"QUICK SCAN UNAVAILABLE\n\n{exc}\n\nNo signal was issued."
+            await query.message.reply_text(
+                f"QUICK SCAN STOPPED\\n\\n{exc}\\nNo stale signal was issued."
             )
         except Exception:
-            logger.exception("Unexpected QUICK SCAN failure.")
-            await processing.edit_text(
-                "QUICK SCAN ERROR\n\nAn unexpected error occurred. "
-                "No signal was issued."
+            logger.exception("Unexpected sequential QUICK SCAN failure.")
+            await query.message.reply_text(
+                "QUICK SCAN ERROR\\n\\nAn unexpected error occurred. "
+                "No stale signal was issued."
             )
 
     elif query.data.startswith("market|"):
