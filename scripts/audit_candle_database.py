@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read-only integrity audit for SPECTRA-AI's persisted market candles.
 
-This audits the database used by CandleRepository. It never changes or deletes
-stored data and never places trades.
+This module issues SELECT statements only. It deliberately does not construct
+CandleRepository because that repository's constructor calls
+Base.metadata.create_all(), which is inappropriate for a read-only audit.
 """
 
 from __future__ import annotations
@@ -16,17 +17,19 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-# Make project-root imports work when invoked as: python scripts/audit_candle_database.py
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from sqlalchemy import select
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
 
+from config import config
 from database.candle_repository import CandleRepository, MarketCandle
 
 
 TIMEFRAME_SECONDS = dict(CandleRepository.TIMEFRAMES)
+VALID_MARKETS = CandleRepository.VALID_MARKETS
 MAX_GAP_DETAILS = 100
 
 
@@ -53,7 +56,6 @@ def audit_rows(
     invalid_records: list[dict[str, Any]] = []
     duplicate_keys: set[tuple[str, str, str, int]] = set()
     seen: set[tuple[str, str, str, int]] = set()
-
     total_rows = 0
     future_timestamps = 0
 
@@ -67,7 +69,7 @@ def audit_rows(
 
         if not symbol:
             errors.append("EMPTY_SYMBOL")
-        if market not in CandleRepository.VALID_MARKETS:
+        if market not in VALID_MARKETS:
             errors.append("INVALID_MARKET")
         if timeframe not in TIMEFRAME_SECONDS:
             errors.append("UNSUPPORTED_TIMEFRAME")
@@ -76,9 +78,8 @@ def audit_rows(
         elif timeframe in TIMEFRAME_SECONDS and timestamp % TIMEFRAME_SECONDS[timeframe] != 0:
             errors.append("MISALIGNED_TIMESTAMP")
 
-        price_fields = ("open", "high", "low", "close")
         prices: dict[str, float] = {}
-        for field in price_fields:
+        for field in ("open", "high", "low", "close"):
             value = row.get(field)
             if not _finite_positive(value):
                 errors.append(f"INVALID_{field.upper()}")
@@ -112,7 +113,6 @@ def audit_rows(
 
         if timestamp > now_timestamp:
             future_timestamps += 1
-
         grouped[(symbol, market, timeframe)].append(row)
 
     series_reports: list[dict[str, Any]] = []
@@ -135,17 +135,10 @@ def audit_rows(
                     "missing_intervals": missing,
                 })
 
-        expected_between_first_and_last = (
-            ((timestamps[-1] - timestamps[0]) // interval) + 1
-            if timestamps else 0
-        )
+        expected = ((timestamps[-1] - timestamps[0]) // interval) + 1 if timestamps else 0
         observed = len(timestamps)
         total_observed_intervals += observed
         latest = timestamps[-1] if timestamps else None
-
-        series_status = "PASS"
-        if gaps:
-            series_status = "GAPS_DETECTED"
 
         series_reports.append({
             "symbol": symbol,
@@ -153,23 +146,14 @@ def audit_rows(
             "timeframe": timeframe,
             "candle_count": len(series_rows),
             "unique_timestamps": observed,
-            "first_candle_utc": (
-                datetime.fromtimestamp(timestamps[0], timezone.utc).isoformat()
-                if timestamps else None
-            ),
-            "latest_candle_utc": (
-                datetime.fromtimestamp(latest, timezone.utc).isoformat()
-                if latest is not None else None
-            ),
-            "latest_candle_age_seconds": (
-                max(0, now_timestamp - latest)
-                if latest is not None else None
-            ),
-            "expected_intervals_between_first_and_last": expected_between_first_and_last,
+            "first_candle_utc": datetime.fromtimestamp(timestamps[0], timezone.utc).isoformat() if timestamps else None,
+            "latest_candle_utc": datetime.fromtimestamp(latest, timezone.utc).isoformat() if latest is not None else None,
+            "latest_candle_age_seconds": max(0, now_timestamp - latest) if latest is not None else None,
+            "expected_intervals_between_first_and_last": expected,
             "missing_intervals": sum(gap["missing_intervals"] for gap in gaps),
             "gap_count": len(gaps),
             "gap_details": gaps[:MAX_GAP_DETAILS],
-            "status": series_status,
+            "status": "GAPS_DETECTED" if gaps else "PASS",
         })
 
         for gap in gaps:
@@ -211,21 +195,17 @@ def audit_rows(
         "series": series_reports,
         "invalid_records": invalid_records[:MAX_GAP_DETAILS],
         "duplicate_keys": [
-            {
-                "symbol": symbol,
-                "market": market,
-                "timeframe": timeframe,
-                "time": timestamp,
-            }
-            for symbol, market, timeframe, timestamp in sorted(duplicate_keys)[:MAX_GAP_DETAILS]
+            {"symbol": s, "market": m, "timeframe": tf, "time": ts}
+            for s, m, tf, ts in sorted(duplicate_keys)[:MAX_GAP_DETAILS]
         ],
-        "gap_details_truncated": total_missing_intervals > len(gap_details),
+        "gap_details_truncated": sum(item["gap_count"] for item in series_reports) > len(gap_details),
         "gap_details": gap_details,
         "methodology": [
             "NORMAL and OTC are audited as separate series.",
             "Duplicate identity is symbol + market + timeframe + candle timestamp.",
             "Gap counts are measured only between the first and last observed candle in each series.",
             "No missing intervals are inferred before the first or after the last stored candle.",
+            "The database audit issues SELECT statements only and does not initialize or migrate tables.",
             "A passing integrity audit does not establish strategy profitability or provider quote accuracy.",
             "Stored tick counts are feed-update counts, not exchange-traded volume.",
         ],
@@ -233,9 +213,15 @@ def audit_rows(
 
 
 def audit_database(database_url: str | None = None) -> dict[str, Any]:
-    repository = CandleRepository(database_url=database_url)
+    """Read persisted candles using a SELECT-only SQLAlchemy session."""
+    resolved_url = database_url or config.DATABASE_URL
+    if not isinstance(resolved_url, str) or not resolved_url.strip():
+        raise ValueError("A non-empty database URL is required for the audit.")
+
+    engine = create_engine(resolved_url, pool_pre_ping=True)
+    session_factory = sessionmaker(bind=engine, expire_on_commit=False)
     try:
-        with repository.Session() as session:
+        with session_factory() as session:
             records = session.scalars(
                 select(MarketCandle).order_by(
                     MarketCandle.symbol,
@@ -245,7 +231,6 @@ def audit_database(database_url: str | None = None) -> dict[str, Any]:
                     MarketCandle.id,
                 )
             ).all()
-
             rows = [
                 {
                     "symbol": record.symbol,
@@ -259,10 +244,9 @@ def audit_database(database_url: str | None = None) -> dict[str, Any]:
                 }
                 for record in records
             ]
-
         return audit_rows(rows)
     finally:
-        repository.close()
+        engine.dispose()
 
 
 def main() -> int:
@@ -279,11 +263,7 @@ def main() -> int:
 
     report = audit_database()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(
-        json.dumps(report, indent=2),
-        encoding="utf-8",
-    )
-
+    args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
     print(f"Audit report saved to: {args.output}")
     return 0 if report["overall_status"] == "PASS" else 1
