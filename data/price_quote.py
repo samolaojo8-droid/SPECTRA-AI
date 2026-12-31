@@ -154,9 +154,6 @@ class PocketOptionPriceQuote:
             raise PriceQuoteError(f"Unable to verify live Pocket Option price ({type(exc).__name__}).") from exc
         finally:
             try:
-                await client.shutdown()
+                await client.disconnect()
             except Exception:
-                try:
-                    await client.disconnect()
-                except Exception:
-                    pass
+                pass
