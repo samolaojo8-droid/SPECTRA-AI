@@ -138,3 +138,35 @@ def test_quick_scan_rejects_invalid_minimum_payout(value):
 def test_quick_scan_minimum_payout_defaults_to_80(monkeypatch):
     monkeypatch.delenv("QUICK_SCAN_MIN_PAYOUT", raising=False)
     assert quick_scan_min_payout() == 80
+
+
+
+def test_quick_scan_keeps_a_separate_quota_for_normal_and_otc():
+    normal_assets = [
+        asset(f"NORMAL{i}", "NORMAL", 99 - i)
+        for i in range(12)
+    ]
+    otc_assets = [
+        asset(f"OTC{i}_otc", "OTC", 85 - i)
+        for i in range(3)
+    ]
+    catalog = {"assets": normal_assets + otc_assets}
+    calls = []
+
+    async def analyse(symbol, market):
+        calls.append((symbol, market))
+        return qualified_result()
+
+    result = run(
+        run_quick_scan(
+            catalog,
+            analyse,
+            minimum_payout=80,
+            max_assets=2,
+        )
+    )
+
+    assert sum(market == "NORMAL" for _, market in calls) == 2
+    assert sum(market == "OTC" for _, market in calls) == 2
+    assert result["assets_available"] == 15
+    assert result["assets_scanned"] == 4
