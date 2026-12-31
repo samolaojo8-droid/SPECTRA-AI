@@ -21,7 +21,13 @@ def make_update():
 
 
 def make_context():
-    return SimpleNamespace(user_data={})
+    # Telegram's real CallbackContext always exposes application.bot_data.
+    # Keep the fixture faithful and provide a harmless history repository for
+    # QUICK SCAN tests that persist research signals.
+    history_repository = MagicMock()
+    history_repository.record_signal.return_value = SimpleNamespace(signal_id="test-signal")
+    application = SimpleNamespace(bot_data={"signal_history_repository": history_repository})
+    return SimpleNamespace(user_data={}, application=application)
 
 
 def make_callback_update(callback_data):
@@ -135,7 +141,7 @@ def test_history_button():
     )
 
     assert "SIGNAL HISTORY" in message
-    assert "No validated signals" in message
+    assert "No research signals have been recorded yet" in message
 
 
 def test_settings_button():
