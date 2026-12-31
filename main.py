@@ -359,7 +359,7 @@ async def button_handler(
             minimum_payout = quick_scan_min_payout()
         except ValueError as exc:
             await query.message.edit_text(
-                f"QUICK SCAN CONFIGURATION ERROR\\n\\n{exc}",
+                f"QUICK SCAN CONFIGURATION ERROR\n\n{exc}",
                 reply_markup=main_menu(),
             )
             return
