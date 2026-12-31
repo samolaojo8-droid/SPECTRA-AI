@@ -148,9 +148,13 @@ class ForwardValidationEngine:
             candidate_future, self.expiry_seconds
         )
         seven_component_stats = _stats(candidate_non_overlapping)
-        candidate_sample_met = seven_component_stats["decisive"] >= self.minimum_decisive
+        candidate_sample_met = (
+            baseline["decisive"] >= self.minimum_decisive
+            and seven_component_stats["decisive"] >= self.minimum_decisive
+        )
         candidate_full_sample_met = (
-            seven_component_stats["decisive"] >= self.full_validation_minimum
+            baseline["decisive"] >= self.full_validation_minimum
+            and seven_component_stats["decisive"] >= self.full_validation_minimum
         )
         candidate_delta = (
             round(
