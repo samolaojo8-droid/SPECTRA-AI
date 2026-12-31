@@ -90,6 +90,8 @@ class PocketOptionCatalog:
                 symbol = str(symbol).strip()
                 is_otc = item.is_otc
                 active = item.active
+                asset_type_value = getattr(item.type, "value", str(item.type))
+                asset_type = str(asset_type_value).strip().lower()
                 payout = int(item.payout)
                 if not symbol or not isinstance(is_otc, bool) or not isinstance(active, bool):
                     continue
@@ -105,6 +107,7 @@ class PocketOptionCatalog:
                     "symbol": symbol,
                     "name": str(item.label or symbol),
                     "market": "OTC" if is_otc else "NORMAL",
+                    "asset_type": asset_type,
                     "is_active": active,
                     "sdk_supported": sdk_supported,
                     "payout_percent": payout,
@@ -159,6 +162,7 @@ def filter_catalog(catalog: dict, market: str, minimum: int, maximum: int) -> li
         dict(asset) for asset in assets
         if isinstance(asset, dict)
         and asset.get("market") == market
+        and asset.get("asset_type") in {"currency", "commodity"}
         and asset.get("is_active") is True
         and asset.get("sdk_supported") is True
         and asset.get("payout_verified") is True
