@@ -457,11 +457,23 @@ async def button_handler(
             research = result.get("seven_component_research") or {}
             research_signal = research.get("signal", "NO TRADE")
             research_checks = research.get("checks", {})
-            passed = sum(bool(item.get("passed")) for item in research_checks.values())
+            passed_names = [
+                name.upper() for name, item in research_checks.items()
+                if item.get("passed")
+            ]
+            failed_names = [
+                name.upper() for name, item in research_checks.items()
+                if not item.get("passed")
+            ]
+            passed = len(passed_names)
+            passed_text = ", ".join(passed_names) if passed_names else "None"
+            failed_text = ", ".join(failed_names) if failed_names else "None"
             research_text = (
                 f"\n\nSEVEN-COMPONENT RESEARCH CANDIDATE\n"
                 f"Candidate: {research_signal}\n"
                 f"Checks passed: {passed}/7\n"
+                f"Passed: {passed_text}\n"
+                f"Not met: {failed_text}\n"
                 f"Status: RESEARCH ONLY — NOT A PRODUCTION SIGNAL"
             )
             payout_text = (
