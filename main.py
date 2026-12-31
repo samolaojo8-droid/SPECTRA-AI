@@ -876,11 +876,11 @@ Execution: READ-ONLY
 
         repository = context.application.bot_data.get("signal_history_repository")
         if repository is None:
-            message = "📈 SIGNAL HISTORY\\n\\nHistory storage is unavailable. No results can be displayed."
+            message = "📈 SIGNAL HISTORY\n\nHistory storage is unavailable. No results can be displayed."
         else:
             records = repository.recent(chat_id=query.message.chat_id, limit=10)
             if not records:
-                message = "📈 SIGNAL HISTORY\\n\\nNo research signals have been recorded yet."
+                message = "📈 SIGNAL HISTORY\n\nNo research signals have been recorded yet."
             else:
                 lines = ["📈 RECENT RESEARCH SIGNALS", ""]
                 for record in records:
@@ -894,7 +894,7 @@ Execution: READ-ONLY
                         "",
                     ])
                 lines.append("Only verified DEMO entry/expiry prices can establish an outcome.")
-                message = "\\n".join(lines)
+                message = "\n".join(lines)
 
         await query.message.edit_text(message, reply_markup=main_menu())
 
