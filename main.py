@@ -508,7 +508,7 @@ async def button_handler(
                 # current executable chart price.
                 try:
                     live_quote = await PocketOptionPriceQuote(
-                        timeout=8.0,
+                        timeout=15.0,
                         max_age_seconds=3.0,
                     ).get_latest(candidate["symbol"], candidate["market"])
                 except PriceQuoteError as exc:
