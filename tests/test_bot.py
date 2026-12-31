@@ -212,6 +212,8 @@ def test_quick_scan_button_reports_no_qualified_setup(monkeypatch):
 
     update = make_callback_update("quick_scan")
     context = make_context()
+    processing_message = SimpleNamespace(edit_text=AsyncMock())
+    update.callback_query.message.edit_text.return_value = processing_message
 
     with patch("main.PocketOptionCatalog", return_value=catalog_client), patch(
         "main.run_quick_scan",
@@ -225,8 +227,10 @@ def test_quick_scan_button_reports_no_qualified_setup(monkeypatch):
         run_async(main.button_handler(update, context))
 
     update.callback_query.answer.assert_awaited_once()
-    assert update.callback_query.message.edit_text.await_count == 2
+    update.callback_query.message.edit_text.assert_awaited_once()
+    processing_message.edit_text.assert_awaited_once()
+    scan.assert_not_awaited()
     catalog_client.fetch.assert_awaited_once()
-    final_message = update.callback_query.message.edit_text.await_args.args[0]
+    final_message = processing_message.edit_text.await_args.args[0]
     assert "No supported, active assets" in final_message
     assert "No signal generated" in final_message
