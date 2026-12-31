@@ -19,6 +19,13 @@ def make_records(count=100):
                 "rsi14": rsi,
                 "price_distance_from_ema20_atr": 0.5 if index % 5 else 1.2,
                 "regime": "TRENDING_UP" if signal == "BUY" else "TRENDING_DOWN",
+                "price": 1.0,
+                "adx14": 25.0 if index % 3 else 15.0,
+                "macd": 0.2 if signal == "BUY" else -0.2,
+                "macd_signal": 0.1 if signal == "BUY" else -0.1,
+                "bollinger_lower": 0.8,
+                "bollinger_middle": 1.0,
+                "bollinger_upper": 1.2,
             },
         })
     return rows
@@ -32,7 +39,10 @@ def test_experiment_report_is_chronological_and_research_only():
     assert report["baseline_strategy_modified"] is False
     assert report["method"]["training_records"] == 60
     assert report["method"]["later_segment_records"] == 40
-    assert len(report["experiments"]) == 4
+    assert len(report["experiments"]) == 8
+    assert report["method"]["baseline_variant_included"] is True
+    assert report["experiments"][0]["name"] == "A_BASELINE_4"
+    assert report["experiments"][-1]["name"] == "H_BASELINE_PLUS_ALL_3"
     assert all(item["adoption"] == "NOT_ALLOWED_BY_THIS_REPORT" for item in report["experiments"])
 
 
