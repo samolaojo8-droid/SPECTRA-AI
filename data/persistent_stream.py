@@ -4,7 +4,10 @@ import os
 from typing import Any, AsyncIterator, Dict, Optional
 
 from data.stream_coordinator import StreamCoordinator
-from database.candle_repository import CandleRepository
+from database.candle_repository import (
+    CandleRepository,
+    InvalidCandleError,
+)
 
 
 logger = logging.getLogger("SPECTRA.PERSISTENT_STREAM")
@@ -107,6 +110,7 @@ class PersistentStream:
         self.candles_saved = 0
         self.duplicates = 0
         self.persistence_errors = 0
+        self.candles_rejected = 0
 
     def _prepare_candle(
         self,
@@ -160,6 +164,7 @@ class PersistentStream:
             )
 
         self.running = True
+        coordinator_stream = None
 
         logger.info(
             "Starting persistent candle stream. "
@@ -199,6 +204,24 @@ class PersistentStream:
                     result = self.repository.save_candle(
                         prepared
                     )
+
+                except InvalidCandleError as exc:
+
+                    # Bad data affects only this candle. Database
+                    # failures below still stop the stream.
+                    self.candles_rejected += 1
+
+                    logger.error(
+                        "Skipped invalid candle: %s "
+                        "(symbol=%r market=%r time=%r volume=%r)",
+                        exc,
+                        prepared["symbol"],
+                        prepared["market"],
+                        prepared["time"],
+                        prepared["volume"],
+                    )
+
+                    continue
 
                 except Exception as exc:
 
@@ -258,7 +281,14 @@ class PersistentStream:
 
         finally:
 
-            self.running = False
+            # Release the coordinator so the stream can be restarted.
+            close = getattr(coordinator_stream, "aclose", None)
+
+            try:
+                if close is not None:
+                    await close()
+            finally:
+                self.running = False
 
             logger.info(
                 "Persistent stream stopped. "
@@ -269,14 +299,27 @@ class PersistentStream:
                 self.persistence_errors,
             )
 
+    def health(self) -> str:
+
+        check = getattr(self.coordinator, "health", None)
+
+        if check is not None and (self.running or check() == "failed"):
+            return check()
+
+        return "unknown" if self.running else "stopped"
+
     def get_status(self) -> Dict[str, Any]:
 
         return {
             "running": self.running,
+            "health": self.health(),
+            "last_error": getattr(self.coordinator, "last_error", None),
+            "last_error_at": getattr(self.coordinator, "last_error_at", None),
             "candles_received": self.candles_received,
             "candles_saved": self.candles_saved,
             "duplicates": self.duplicates,
             "persistence_errors": self.persistence_errors,
+            "candles_rejected": self.candles_rejected,
             "market": getattr(
                 self.coordinator,
                 "market",

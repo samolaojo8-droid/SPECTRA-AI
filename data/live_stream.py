@@ -1,8 +1,30 @@
-"""Read-only Pocket Option DEMO tick stream adapted into completed candles."""
+"""Read-only Pocket Option DEMO tick stream adapted into candles.
+
+Pocket Option supplies live ticks (asset, timestamp, price). It does not send
+candle-close events, so no live candle is confirmed by the provider. SPECTRA
+builds candles from the ticks it observes.
+
+Completeness is inferred conservatively from adjacent time intervals. A candle
+is emitted, marked complete, only if the same connection observed ticks in the
+interval before it, in its own interval, and in the interval after it.
+Otherwise it is discarded. This drops:
+
+- the partial first interval after every connect or reconnect;
+- the unfinished interval when a connection ends;
+- candles on both sides of a detected gap, meaning a whole interval with no
+  accepted tick.
+
+Limits: "complete" does not mean every tick was received. A short silence
+within an interval, or ticks lost near its edges while the neighbouring
+intervals still have at least one tick, cannot be guaranteed to be detected.
+A tick rejected as invalid or out of order is left out of its candle.
+"""
 import asyncio
 import logging
 import math
 import os
+
+from datetime import datetime, timezone
 
 from data.candle_builder import CandleBuilder, CandleBuilderError
 
@@ -14,20 +36,29 @@ class LiveStreamError(Exception):
     """Raised when the Pocket Option DEMO stream fails."""
 
 
+class LiveStreamConfigError(LiveStreamError):
+    """A configuration problem that reconnecting cannot fix."""
+
+
 class LiveMarketStream:
     PROVIDER = "pocket-option"
     MAX_SYMBOLS_PER_SESSION = 2
 
-    def __init__(self, ssid=None, timeout=45, client_factory=None):
-        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("timeout must be a positive finite number")
+    def __init__(self, ssid=None, timeout=45, client_factory=None, idle_timeout=90):
+        for name, value in (("timeout", timeout), ("idle_timeout", idle_timeout)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be a positive finite number")
         # ssid is retained as a backwards-compatible constructor argument.
         self.session = (ssid if ssid is not None else os.getenv("PO_SESSION", "")).strip()
         self.uid = os.getenv("PO_UID", "").strip()
         self.is_demo = os.getenv("PO_IS_DEMO", "").strip()
         self.timeout = float(timeout)
         self.client_factory = client_factory
+        self.idle_timeout = float(idle_timeout)
         self.last_status = "idle"
+        self.last_tick_at = None
+        self.rejected_ticks = 0
+        self.partial_candles_discarded = 0
 
     @staticmethod
     def _normalize_market(market):
@@ -74,15 +105,15 @@ class LiveMarketStream:
 
     async def connect(self, symbols, market="NORMAL", params=None):
         if not self.session:
-            raise LiveStreamError("PO_SESSION is not configured.")
+            raise LiveStreamConfigError("PO_SESSION is not configured.")
         if not self.uid or not self.uid.isdigit():
-            raise LiveStreamError("PO_UID is missing or invalid.")
+            raise LiveStreamConfigError("PO_UID is missing or invalid.")
         if self.is_demo != "1":
-            raise LiveStreamError("Refusing stream: PO_IS_DEMO must be set to 1.")
+            raise LiveStreamConfigError("Refusing stream: PO_IS_DEMO must be set to 1.")
         market = self._normalize_market(market)
         symbols = self._normalize_symbols(symbols)
         if len(symbols) > self.MAX_SYMBOLS_PER_SESSION:
-            raise LiveStreamError("Pocket Option supports at most two subscribed symbols per session.")
+            raise LiveStreamConfigError("Pocket Option supports at most two subscribed symbols per session.")
         if params is not None and not isinstance(params, dict):
             raise ValueError("params must be a dictionary")
         params = dict(params or {})
@@ -96,10 +127,13 @@ class LiveMarketStream:
             from pocket_option.constants import Regions
             from pocket_option.models import Asset, AuthorizationData
         except ImportError as exc:
-            raise LiveStreamError("The pocket-option SDK is not installed.") from exc
+            raise LiveStreamConfigError("The pocket-option SDK is not installed.") from exc
 
-        factory = self.client_factory or PocketOptionClient
-        client = factory()
+        # The coordinator owns reconnection, so the SDK's own loop is disabled.
+        if self.client_factory is None:
+            client = PocketOptionClient(reconnection=False)
+        else:
+            client = self.client_factory()
         queue = asyncio.Queue()
         authenticated = asyncio.Event()
         subscribed = set()
@@ -110,9 +144,15 @@ class LiveMarketStream:
             try:
                 asset_to_symbol[asset_name] = (symbol, getattr(Asset, asset_name))
             except AttributeError as exc:
-                raise LiveStreamError(f"Pocket Option SDK does not support asset {asset_name}.") from exc
+                raise LiveStreamConfigError(f"Pocket Option SDK does not support asset {asset_name}.") from exc
 
         self.last_status = "connecting"
+        self.last_tick_at = None
+        interval = CandleBuilder.TIMEFRAMES[timeframe]
+        # Start time of the last interval closed on THIS connection.
+        closed_intervals = {}
+        loop = asyncio.get_running_loop()
+        last_valid_tick = loop.time()
 
         async def on_connect():
             auth = AuthorizationData.model_validate({
@@ -135,6 +175,7 @@ class LiveMarketStream:
                 await queue.put(("error", exc))
 
         async def on_prices(items):
+            nonlocal last_valid_tick
             if not isinstance(items, (list, tuple)):
                 items = [items]
             for item in items:
@@ -152,11 +193,36 @@ class LiveMarketStream:
                         "time": timestamp,
                         "price": price,
                     }
-                    completed = builders[symbol].add_event(tick)
-                    if completed is not None:
+                    builder = builders[symbol]
+                    completed = builder.add_event(tick)
+                    last_valid_tick = loop.time()
+                    self.last_tick_at = datetime.now(timezone.utc).isoformat()
+                    if completed is None:
+                        continue
+                    # A candle covers its whole interval only if this feed was
+                    # already live in the interval before it and is still live
+                    # in the one after it. The first interval after connecting,
+                    # and intervals on either side of a gap, fail this.
+                    start = completed["time"]
+                    previous = closed_intervals.get(symbol)
+                    closed_intervals[symbol] = start
+                    if (
+                        previous == start - interval
+                        and builder.current_candle["time"] == start + interval
+                    ):
                         await queue.put(("candle", completed))
+                    else:
+                        self.partial_candles_discarded += 1
+                        logger.info(
+                            "Discarded partial %s %s candle at %s.",
+                            symbol, market, start,
+                        )
                 except (LiveStreamError, CandleBuilderError) as exc:
-                    await queue.put(("error", exc))
+                    # One bad update says nothing about the connection.
+                    self.rejected_ticks += 1
+                    logger.warning(
+                        "Skipped invalid %s price update: %s", market, exc
+                    )
 
         async def on_disconnect(*_args):
             await queue.put(("disconnected", None))
@@ -168,11 +234,20 @@ class LiveMarketStream:
         client.on.disconnect(on_disconnect)
 
         try:
-            await client.connect(Regions.DEMO)
+            await asyncio.wait_for(client.connect(Regions.DEMO), timeout=self.timeout)
             await asyncio.wait_for(authenticated.wait(), timeout=self.timeout)
             self.last_status = "connected"
+            last_valid_tick = max(last_valid_tick, loop.time())
             while True:
-                kind, payload = await queue.get()
+                remaining = self.idle_timeout - (loop.time() - last_valid_tick)
+                if remaining <= 0:
+                    raise LiveStreamError(
+                        f"No valid price update for {self.idle_timeout:g} seconds."
+                    )
+                try:
+                    kind, payload = await asyncio.wait_for(queue.get(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    continue
                 if kind == "candle":
                     yield {
                         "event": "candle",
@@ -201,7 +276,9 @@ class LiveMarketStream:
             raise LiveStreamError(f"Pocket Option DEMO stream failed ({type(exc).__name__}).") from exc
         finally:
             try:
-                await client.disconnect()
+                # shutdown() also cancels any pending SDK reconnect.
+                close = getattr(client, "shutdown", None) or client.disconnect
+                await asyncio.wait_for(close(), timeout=10)
             except Exception:
                 logger.warning("Pocket Option client disconnect reported an error.")
             if self.last_status not in {"cancelled", "error"}:

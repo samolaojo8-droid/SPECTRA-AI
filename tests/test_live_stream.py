@@ -55,6 +55,7 @@ def configured_stream(monkeypatch, fake, **kwargs):
     monkeypatch.setenv("PO_IS_DEMO", "1")
     return LiveMarketStream(
         timeout=1,
+        idle_timeout=1,
         client_factory=lambda: fake,
         **kwargs,
     )
@@ -113,6 +114,7 @@ def test_invalid_market_and_symbols_rejected():
 def test_tick_updates_are_built_into_completed_candles(monkeypatch):
     async def scenario():
         fake = FakeClient(updates=[
+            {"asset": "EURUSD", "timestamp": 1699999950, "value": 1.0990},
             {"asset": "EURUSD", "timestamp": 1700000001, "value": 1.1000},
             {"asset": "EURUSD", "timestamp": 1700000020, "value": 1.1010},
             {"asset": "EURUSD", "timestamp": 1700000061, "value": 1.1020},
@@ -139,6 +141,7 @@ def test_tick_updates_are_built_into_completed_candles(monkeypatch):
 def test_otc_asset_is_subscribed_and_mapped(monkeypatch):
     async def scenario():
         fake = FakeClient(updates=[
+            {"asset": "EURUSD_otc", "timestamp": 1699999950, "value": 1.1},
             {"asset": "EURUSD_otc", "timestamp": 1700000001, "value": 1.2},
             {"asset": "EURUSD_otc", "timestamp": 1700000061, "value": 1.3},
         ])
@@ -155,8 +158,10 @@ def test_otc_asset_is_subscribed_and_mapped(monkeypatch):
 def test_two_symbol_subscription_is_supported(monkeypatch):
     async def scenario():
         fake = FakeClient(updates=[
+            {"asset": "EURUSD", "timestamp": 1699999950, "value": 1.1},
             {"asset": "EURUSD", "timestamp": 1700000001, "value": 1.1},
             {"asset": "EURUSD", "timestamp": 1700000061, "value": 1.2},
+            {"asset": "GBPUSD", "timestamp": 1699999950, "value": 1.3},
             {"asset": "GBPUSD", "timestamp": 1700000001, "value": 1.3},
             {"asset": "GBPUSD", "timestamp": 1700000061, "value": 1.4},
         ])
@@ -180,16 +185,21 @@ def test_more_than_two_symbols_rejected(monkeypatch):
     run(scenario())
 
 
-def test_invalid_tick_is_rejected(monkeypatch):
+def test_invalid_tick_is_skipped_without_ending_the_connection(monkeypatch):
     async def scenario():
         fake = FakeClient(updates=[
+            {"asset": "EURUSD", "timestamp": 1699999950, "value": 1.1},
             {"asset": "EURUSD", "timestamp": 1700000001, "value": float("nan")},
+            {"asset": "EURUSD", "timestamp": 1700000002, "value": 1.2},
+            {"asset": "EURUSD", "timestamp": 1700000061, "value": 1.3},
         ])
         stream = configured_stream(monkeypatch, fake)
-        with pytest.raises(LiveStreamError, match="callback failed"):
-            async for _ in stream.connect(["EURUSD"]):
-                pass
+        generator = stream.connect(["EURUSD"])
+        candle = await anext(generator)
+        assert candle["open"] == candle["high"] == 1.2
+        assert candle["volume"] == 1
+        assert stream.rejected_ticks == 1
+        assert stream.last_status == "connected"
+        await generator.aclose()
         assert fake.disconnected
     run(scenario())
-
-

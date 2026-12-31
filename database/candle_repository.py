@@ -1,7 +1,10 @@
 """
 SPECTRA-AI Candle Repository.
 
-Persistent storage for completed market candles.
+Persistent storage for market candles marked complete.
+
+For live data, "complete" is inferred by SPECTRA from observed ticks, not
+confirmed by the provider (see data.live_stream).
 
 Supports:
 - SQLite
@@ -56,6 +59,10 @@ logger = logging.getLogger("SPECTRA.CANDLE_REPOSITORY")
 
 class RepositoryError(Exception):
     """Raised when candle persistence fails."""
+
+
+class InvalidCandleError(RepositoryError):
+    """Raised when a candle fails validation before storage."""
 
 
 class Base(DeclarativeBase):
@@ -531,7 +538,7 @@ class CandleRepository:
 
         except (ValueError, TypeError) as exc:
 
-            raise RepositoryError(
+            raise InvalidCandleError(
                 str(exc)
             ) from exc
 
@@ -599,7 +606,7 @@ class CandleRepository:
 
         except (ValueError, TypeError) as exc:
 
-            raise RepositoryError(
+            raise InvalidCandleError(
                 str(exc)
             ) from exc
 
