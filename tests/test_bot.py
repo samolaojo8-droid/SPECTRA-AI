@@ -29,7 +29,8 @@ def make_callback_update(callback_data):
         data=callback_data,
         answer=AsyncMock(),
         message=SimpleNamespace(
-            reply_text=AsyncMock()
+            reply_text=AsyncMock(),
+            edit_text=AsyncMock(),
         ),
     )
 
@@ -94,14 +95,14 @@ def test_analyze_button():
     run_async(main.button_handler(update, context))
 
     update.callback_query.answer.assert_awaited_once()
-    update.callback_query.message.reply_text.assert_awaited_once()
+    update.callback_query.message.edit_text.assert_awaited_once()
 
     message = (
-        update.callback_query.message.reply_text.await_args.args[0]
+        update.callback_query.message.edit_text.await_args.args[0]
     )
 
     assert "SELECT MARKET" in message
-    keyboard = update.callback_query.message.reply_text.await_args.kwargs["reply_markup"]
+    keyboard = update.callback_query.message.edit_text.await_args.kwargs["reply_markup"]
     callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
     assert "market|NORMAL" in callbacks
     assert "market|OTC" in callbacks
