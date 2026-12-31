@@ -596,7 +596,7 @@ async def button_handler(
                         type(candidate_error).__name__,
                     )
                     await query.message.reply_text(
-                        f"⚠️ ERROR • {candidate.get('symbol', 'UNKNOWN')}\\n"
+                        f"⚠️ ERROR • {candidate.get('symbol', 'UNKNOWN')}\n"
                         "Candidate could not be revalidated. No signal."
                     )
                     expired += 1
