@@ -26,6 +26,7 @@ def make_context():
     # QUICK SCAN tests that persist research signals.
     history_repository = MagicMock()
     history_repository.record_signal.return_value = SimpleNamespace(signal_id="test-signal")
+    history_repository.recent.return_value = []
     application = SimpleNamespace(bot_data={"signal_history_repository": history_repository})
     return SimpleNamespace(user_data={}, application=application)
 
