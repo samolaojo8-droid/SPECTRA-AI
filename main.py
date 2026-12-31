@@ -395,6 +395,30 @@ async def button_handler(
                 f"OTC: {otc.get('scanned', 0)}/{otc.get('eligible', 0)} scanned "
                 f"• {otc.get('qualified', 0)} qualified"
             )
+            diagnostic_summary = (
+                "\\n\\nCATALOGUE DIAGNOSTICS\\n"
+                f"NORMAL: {normal.get('catalogue', 0)} listed | "
+                f"{normal.get('active', 0)} active | {normal.get('supported', 0)} SDK-supported\\n"
+                f"  Rejected: inactive {normal.get('rejected_inactive', 0)}, "
+                f"unsupported {normal.get('rejected_unsupported', 0)}, "
+                f"type {normal.get('rejected_type', 0)}, "
+                f"unverified payout {normal.get('rejected_payout_unverified', 0)}, "
+                f"below minimum {normal.get('rejected_payout_below_minimum', 0)}\\n"
+                f"OTC: {otc.get('catalogue', 0)} listed | "
+                f"{otc.get('active', 0)} active | {otc.get('supported', 0)} SDK-supported\\n"
+                f"  Rejected: inactive {otc.get('rejected_inactive', 0)}, "
+                f"unsupported {otc.get('rejected_unsupported', 0)}, "
+                f"type {otc.get('rejected_type', 0)}, "
+                f"unverified payout {otc.get('rejected_payout_unverified', 0)}, "
+                f"below minimum {otc.get('rejected_payout_below_minimum', 0)}"
+            )
+            rejection_summary = (
+                "\\n\\nANALYSIS RESULTS\\n"
+                f"NORMAL: {normal.get('analysis_errors', 0)} data errors, "
+                f"{normal.get('strategy_rejections', 0)} strategy rejections\\n"
+                f"OTC: {otc.get('analysis_errors', 0)} data errors, "
+                f"{otc.get('strategy_rejections', 0)} strategy rejections"
+            )
 
             if scan["assets_scanned"] == 0:
                 await processing.edit_text(
@@ -428,141 +452,154 @@ async def button_handler(
             delivered = 0
             expired = 0
             for index, candidate in enumerate(scan["qualified"], start=1):
-                # Refresh payout/activity immediately before asking the user
-                # to prepare this asset.
-                current_catalog = await PocketOptionCatalog().fetch()
-                current_time = datetime.fromisoformat(current_catalog["retrieved_at"])
-                if (datetime.now(timezone.utc) - current_time).total_seconds() > 60:
-                    await query.message.reply_text(
-                        f"⏸ Candidate {index} skipped: the payout catalogue is stale."
-                    )
-                    expired += 1
-                    continue
-
-                current_matches = filter_catalog(
-                    current_catalog, candidate["market"], minimum_payout, 100
-                )
-                current_asset = next(
-                    (item for item in current_matches
-                     if item["symbol"] == candidate["symbol"]),
-                    None,
-                )
-                if current_asset is None:
-                    await query.message.reply_text(
-                        f"⏭ {candidate['symbol']} skipped: asset is inactive or payout "
-                        "is below the configured minimum."
-                    )
-                    expired += 1
-                    continue
-
-                await query.message.reply_text(
-                    f"⏳ PREPARE {index}/{len(scan['qualified'])}\n\n"
-                    f"{candidate['symbol']} • {candidate['market']}\n"
-                    f"Payout: {current_asset['payout_percent']}%\n"
-                    "Chart: 1m • Expiry: 1m\n\n"
-                    "Select this pair. Checking again in 60 seconds."
-                )
-
-                await asyncio.sleep(60)
-
-                # Re-evaluate the same pair using fresh market data. The
-                # initial scan result is never reused as an entry instruction.
-                fresh = await run_analysis(
-                    symbol=candidate["symbol"],
-                    market=candidate["market"],
-                )
-                checks = (fresh.get("strategy") or {}).get("checks") or {}
-                required = {"ema20", "ema50", "rsi14", "williams_fractals"}
-                checks_pass = (
-                    set(checks) == required
-                    and all(
-                        isinstance(checks.get(name), dict)
-                        and checks[name].get("passed") is True
-                        for name in required
-                    )
-                )
-                fresh_ok = (
-                    fresh.get("status") == "SUCCESS"
-                    and fresh.get("qualified") is True
-                    and fresh.get("signal_ready") is True
-                    and fresh.get("score") == 100
-                    and fresh.get("signal") in {"BUY", "SELL"}
-                    and checks_pass
-                )
-
-                # Recheck payout again after analysis. Never publish a
-                # directional signal if the candidate has become unavailable.
-                payout_catalog = await PocketOptionCatalog().fetch()
-                payout_time = datetime.fromisoformat(payout_catalog["retrieved_at"])
-                payout_fresh = (
-                    datetime.now(timezone.utc) - payout_time
-                ).total_seconds() <= 60
-                payout_matches_now = (
-                    filter_catalog(
-                        payout_catalog, candidate["market"], minimum_payout, 100
-                    )
-                    if payout_fresh else []
-                )
-                still_available = any(
-                    item["symbol"] == candidate["symbol"]
-                    for item in payout_matches_now
-                )
-
-                if not fresh_ok or not still_available:
-                    await query.message.reply_text(
-                        f"⏭ SKIPPED • {candidate['symbol']}\n"
-                        "Setup or payout changed. No signal."
-                    )
-                    expired += 1
-                    continue
-
-                # Obtain a separate live tick from the same Pocket Option
-                # DEMO feed. Historical candle close is not treated as the
-                # current executable chart price.
                 try:
-                    live_quote = await PocketOptionPriceQuote(
-                        timeout=15.0,
-                        max_age_seconds=3.0,
-                    ).get_latest(candidate["symbol"], candidate["market"])
-                except PriceQuoteError as exc:
+                    # Refresh payout/activity immediately before asking the user
+                    # to prepare this asset.
+                    current_catalog = await PocketOptionCatalog().fetch()
+                    current_time = datetime.fromisoformat(current_catalog["retrieved_at"])
+                    if (datetime.now(timezone.utc) - current_time).total_seconds() > 60:
+                        await query.message.reply_text(
+                            f"⏸ Candidate {index} skipped: the payout catalogue is stale."
+                        )
+                        expired += 1
+                        continue
+
+                    current_matches = filter_catalog(
+                        current_catalog, candidate["market"], minimum_payout, 100
+                    )
+                    current_asset = next(
+                        (item for item in current_matches
+                         if item["symbol"] == candidate["symbol"]),
+                        None,
+                    )
+                    if current_asset is None:
+                        await query.message.reply_text(
+                            f"⏭ {candidate['symbol']} skipped: asset is inactive or payout "
+                            "is below the configured minimum."
+                        )
+                        expired += 1
+                        continue
+
                     await query.message.reply_text(
-                        f"⏭ SKIPPED • {candidate['symbol']}\n"
-                        "Pocket Option price feed returned no fresh tick. No signal."
+                        f"⏳ PREPARE {index}/{len(scan['qualified'])}\n\n"
+                        f"{candidate['symbol']} • {candidate['market']}\n"
+                        f"Payout: {current_asset['payout_percent']}%\n"
+                        "Chart: 1m • Expiry: 1m\n\n"
+                        "Select this pair. Checking again in 60 seconds."
+                    )
+
+                    await asyncio.sleep(60)
+
+                    # Re-evaluate the same pair using fresh market data. The
+                    # initial scan result is never reused as an entry instruction.
+                    fresh = await run_analysis(
+                        symbol=candidate["symbol"],
+                        market=candidate["market"],
+                    )
+                    checks = (fresh.get("strategy") or {}).get("checks") or {}
+                    required = {"ema20", "ema50", "rsi14", "williams_fractals"}
+                    checks_pass = (
+                        set(checks) == required
+                        and all(
+                            isinstance(checks.get(name), dict)
+                            and checks[name].get("passed") is True
+                            for name in required
+                        )
+                    )
+                    fresh_ok = (
+                        fresh.get("status") == "SUCCESS"
+                        and fresh.get("qualified") is True
+                        and fresh.get("signal_ready") is True
+                        and fresh.get("score") == 100
+                        and fresh.get("signal") in {"BUY", "SELL"}
+                        and checks_pass
+                    )
+
+                    # Recheck payout again after analysis. Never publish a
+                    # directional signal if the candidate has become unavailable.
+                    payout_catalog = await PocketOptionCatalog().fetch()
+                    payout_time = datetime.fromisoformat(payout_catalog["retrieved_at"])
+                    payout_fresh = (
+                        datetime.now(timezone.utc) - payout_time
+                    ).total_seconds() <= 60
+                    payout_matches_now = (
+                        filter_catalog(
+                            payout_catalog, candidate["market"], minimum_payout, 100
+                        )
+                        if payout_fresh else []
+                    )
+                    still_available = any(
+                        item["symbol"] == candidate["symbol"]
+                        for item in payout_matches_now
+                    )
+
+                    if not fresh_ok or not still_available:
+                        await query.message.reply_text(
+                            f"⏭ SKIPPED • {candidate['symbol']}\n"
+                            "Setup or payout changed. No signal."
+                        )
+                        expired += 1
+                        continue
+
+                    # Obtain a separate live tick from the same Pocket Option
+                    # DEMO feed. Historical candle close is not treated as the
+                    # current executable chart price.
+                    try:
+                        live_quote = await PocketOptionPriceQuote(
+                            timeout=15.0,
+                            max_age_seconds=3.0,
+                        ).get_latest(candidate["symbol"], candidate["market"])
+                    except PriceQuoteError as exc:
+                        await query.message.reply_text(
+                            f"⏭ SKIPPED • {candidate['symbol']}\n"
+                            "Pocket Option price feed returned no fresh tick. No signal."
+                        )
+                        expired += 1
+                        continue
+
+                    # Recheck quote age after the socket has returned and before
+                    # composing the signal. Fail closed on stale/future timestamps.
+                    now = datetime.now(timezone.utc)
+                    quote_age = now.timestamp() - float(live_quote["timestamp"])
+                    if quote_age < -1.0 or quote_age > 3.0:
+                        await query.message.reply_text(
+                            f"⏭ SKIPPED • {candidate['symbol']}\n"
+                            "Price quote expired. No signal."
+                        )
+                        expired += 1
+                        continue
+
+                    # Entry is the next minute boundary after price verification.
+                    entry_time = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+                    expiry_time = entry_time + timedelta(minutes=1)
+                    direction = (
+                        "🟢 CALL / BUY" if fresh["signal"] == "BUY"
+                        else "🔴 PUT / SELL"
+                    )
+                    await query.message.reply_text(
+                        "🟢 FRESH SIGNAL\n\n"
+                        f"{direction} • {candidate['symbol']}\n"
+                        f"Market: {candidate['market']} • Payout: {current_asset['payout_percent']}%\n"
+                        f"Live price: {live_quote['price']}\n"
+                        "Chart: 1m • Expiry: 1m\n"
+                        f"Entry: {entry_time.strftime('%H:%M:%S')} UTC\n"
+                        f"Expiry: {expiry_time.strftime('%H:%M:%S')} UTC\n\n"
+                        "Check the chart price. If it has moved or entry time passed, skip.\n"
+                        "DEMO only • No orders placed."
+                    )
+                    delivered += 1
+
+                except Exception as candidate_error:
+                    logger.exception(
+                        "QUICK SCAN candidate failed: %s (%s)",
+                        candidate.get("symbol"),
+                        type(candidate_error).__name__,
+                    )
+                    await query.message.reply_text(
+                        f"⚠️ ERROR • {candidate.get('symbol', 'UNKNOWN')}\\n"
+                        "Candidate could not be revalidated. No signal."
                     )
                     expired += 1
-                    continue
-
-                # Recheck quote age after the socket has returned and before
-                # composing the signal. Fail closed on stale/future timestamps.
-                now = datetime.now(timezone.utc)
-                quote_age = now.timestamp() - float(live_quote["timestamp"])
-                if quote_age < -1.0 or quote_age > 3.0:
-                    await query.message.reply_text(
-                        f"⏭ SKIPPED • {candidate['symbol']}\n"
-                        "Price quote expired. No signal."
-                    )
-                    expired += 1
-                    continue
-
-                # Entry is the next minute boundary after price verification.
-                entry_time = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-                expiry_time = entry_time + timedelta(minutes=1)
-                direction = (
-                    "🟢 CALL / BUY" if fresh["signal"] == "BUY"
-                    else "🔴 PUT / SELL"
-                )
-                await query.message.reply_text(
-                    "🟢 FRESH SIGNAL\n\n"
-                    f"{direction} • {candidate['symbol']}\n"
-                    f"Market: {candidate['market']} • Payout: {current_asset['payout_percent']}%\n"
-                    f"Live price: {live_quote['price']}\n"
-                    "Chart: 1m • Expiry: 1m\n"
-                    f"Entry: {entry_time.strftime('%H:%M:%S')} UTC\n"
-                    f"Expiry: {expiry_time.strftime('%H:%M:%S')} UTC\n\n"
-                    "Check the chart price. If it has moved or entry time passed, skip.\n"
-                    "DEMO only • No orders placed."
-                )
-                delivered += 1
 
             await query.message.reply_text(
                 "🏁 SCAN COMPLETE\n\n"
