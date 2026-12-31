@@ -208,7 +208,7 @@ async def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_candles(args.output_dir / "forward_candles.csv", candles)
 
-    backtester = Backtester(minimum_history=60, minimum_score=80)
+    backtester = Backtester(minimum_history=60, minimum_score=80, extended_indicators=True)
     backtest = backtester.run(
         candles=candles,
         symbol=args.symbol.upper(),
@@ -262,7 +262,7 @@ async def main():
         **collection,
         "limitations": [
             "This is a forward observation window, not a guarantee of future performance.",
-            "The four-component baseline remains unchanged; the seven-component candidate is separately reported and research-only.",
+            "The four-component baseline remains unchanged. ADX/Bollinger filters are diagnostic-only comparisons against matched baseline signals; the seven-component candidate is also reported separately.",
             "Only completed one-minute candles are accepted; any data gap invalidates the run.",
             "The final extra candle is collected so the last eligible signal can reach its one-minute outcome.",
             "Actual payout is not retrieved or modelled; break-even values are reference scenarios only.",
