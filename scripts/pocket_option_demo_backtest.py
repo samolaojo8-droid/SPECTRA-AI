@@ -19,6 +19,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data.market_data import MarketDataClient
 from engine.backtester import Backtester
+from engine.seven_component_strategy import SevenComponentStrategyEngine
+from research.validation import ResearchValidator
 from research.reporting import ResearchReporter
 from research.trade_autopsy import TradeAutopsy
 from research.strategy_experiments import StrategyExperimentEngine
@@ -239,6 +241,79 @@ async def main():
         timeframe_seconds=market_data["timeframe_seconds"],
     )
 
+    # Run the seven-component candidate on the exact same historical dataset.
+    # This is a diagnostic screen only; it cannot replace the production baseline.
+    seven_component_backtester = Backtester(
+        minimum_history=60,
+        minimum_score=100,
+        strategy_engine=SevenComponentStrategyEngine(),
+        extended_indicators=True,
+    )
+    seven_component_result = seven_component_backtester.run(
+        candles=candles,
+        symbol=args.symbol.upper(),
+        market=args.market,
+        timeframe_seconds=market_data["timeframe_seconds"],
+    )
+
+    def summarize_variant(backtest_result):
+        stats = backtest_result["statistics"].get("1m", {})
+        wins = int(stats.get("wins", 0))
+        losses = int(stats.get("losses", 0))
+        decisive = wins + losses
+        rate = (wins / decisive * 100) if decisive else None
+        return {
+            "signals_generated": backtest_result["signals_generated"],
+            "outcome_records": stats.get("total", 0),
+            "wins": wins,
+            "losses": losses,
+            "pushes": int(stats.get("pushes", 0)),
+            "decisive": decisive,
+            "win_rate_percent": round(rate, 2) if rate is not None else None,
+            "confidence_interval_95": ResearchValidator.wilson_interval(wins, losses),
+        }
+
+    baseline_comparison = summarize_variant(result)
+    seven_comparison = summarize_variant(seven_component_result)
+    enough_for_screen = (
+        baseline_comparison["decisive"] >= 30
+        and seven_comparison["decisive"] >= 30
+    )
+    comparison = {
+        "application": "SPECTRA-AI",
+        "report_type": "FOUR_VS_SEVEN_COMPONENT_HISTORICAL_SCREEN",
+        "generated_at": __import__("datetime").datetime.now(
+            __import__("datetime").timezone.utc
+        ).isoformat(),
+        "symbol": args.symbol.upper(),
+        "market": args.market,
+        "timeframe": args.timeframe,
+        "dataset_sha256": dataset_sha256,
+        "baseline_four_component": baseline_comparison,
+        "candidate_seven_component": seven_comparison,
+        "win_rate_delta_percentage_points": (
+            round(
+                seven_comparison["win_rate_percent"] - baseline_comparison["win_rate_percent"],
+                2,
+            )
+            if enough_for_screen
+            and baseline_comparison["win_rate_percent"] is not None
+            and seven_comparison["win_rate_percent"] is not None
+            else None
+        ),
+        "minimum_sample_met": enough_for_screen,
+        "evidence_status": "DESCRIPTIVE_HISTORICAL_SCREEN_ONLY" if enough_for_screen else "INSUFFICIENT_DECISIVE_SAMPLE",
+        "research_only": True,
+        "baseline_strategy_modified": False,
+        "production_enabled": False,
+        "trading_enabled": False,
+        "decision": "DO_NOT_ADOPT_FROM_HISTORICAL_SCREEN; require separate forward validation.",
+    }
+    with (args.output_dir / "seven_component_comparison.json").open("w", encoding="utf-8") as file:
+        json.dump(comparison, file, indent=2, ensure_ascii=False)
+    with (args.output_dir / "seven_component_candidate_records.json").open("w", encoding="utf-8") as file:
+        json.dump(seven_component_result["results"], file, indent=2, ensure_ascii=False)
+
     records = result["results"]
     for record in records:
         record["timeframe"] = args.timeframe
@@ -299,6 +374,8 @@ async def main():
     print("BACKTEST COMPLETE")
     print("Candles tested:", result["candles_tested"])
     print("Signals generated:", result["signals_generated"])
+    print("Seven-component candidate signals:", seven_component_result["signals_generated"])
+    print("Seven-component comparison:", args.output_dir / "seven_component_comparison.json")
     print("Outcome records:", report["total_records"])
     print("Research validation:", report["validation"]["status"])
     print("Decisive sample size:", report["validation"]["sample_size"])
