@@ -135,9 +135,9 @@ def test_quick_scan_rejects_invalid_minimum_payout(value):
         run(run_quick_scan({"assets": []}, analyse, minimum_payout=value))
 
 
-def test_quick_scan_minimum_payout_defaults_to_80(monkeypatch):
+def test_quick_scan_minimum_payout_defaults_to_70(monkeypatch):
     monkeypatch.delenv("QUICK_SCAN_MIN_PAYOUT", raising=False)
-    assert quick_scan_min_payout() == 80
+    assert quick_scan_min_payout() == 70
 
 
 
