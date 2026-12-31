@@ -278,7 +278,9 @@ Expiration reference: {DEFAULT_EXPIRATION}
 
 SIGNAL: {signal_display}
 
-Confidence score: {result.get("score", 0)}/100
+Confluence score: {result.get("score", 0)}/100
+
+Strategy: ORIGINAL 4-COMPONENT BASELINE
 
 Qualification: {qualification}
 
@@ -305,8 +307,7 @@ Candles analyzed: {result.get("candles_analyzed", 0)}
 
 Execution: MANUAL ONLY
 
-⚠️ Research output, not a guarantee
-of future price movement.
+⚠️ Score is a confluence checklist, not a win probability.\nSeven-component output below is research-only.\nNo orders are placed by SPECTRA-AI.
 """
 
 
