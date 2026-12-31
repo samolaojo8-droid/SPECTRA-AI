@@ -66,6 +66,12 @@ def test_quick_scan_checks_both_markets_and_ranks_by_verified_payout():
     assert result["qualified"][0]["symbol"] == "GBPUSD_otc"
     assert result["qualified"][0]["market"] == "OTC"
     assert result["orders_placed"] is False
+    assert result["market_stats"]["NORMAL"] == {
+        "eligible": 2, "scanned": 2, "qualified": 2
+    }
+    assert result["market_stats"]["OTC"] == {
+        "eligible": 1, "scanned": 1, "qualified": 1
+    }
 
 
 def test_quick_scan_never_promotes_wait_or_incomplete_confluence():
