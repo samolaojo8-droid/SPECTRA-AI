@@ -233,7 +233,14 @@ async def main():
     print("Dataset SHA256:", dataset_sha256)
     print("Running historical walk-forward backtest...")
 
-    backtester = Backtester(minimum_history=60, minimum_score=80)
+    # Calculate the three additional indicators for diagnostics while keeping
+    # the original StrategyEngine and its four-component signal rules intact.
+    # This supplies point-in-time inputs for the controlled ablation matrix.
+    backtester = Backtester(
+        minimum_history=60,
+        minimum_score=80,
+        extended_indicators=True,
+    )
     result = backtester.run(
         candles=candles,
         symbol=args.symbol.upper(),
@@ -392,7 +399,8 @@ async def main():
     print("Autopsy decisive trades:", autopsy["summary"]["decisive_trades"])
     print("Autopsy win rate:", autopsy["summary"]["win_rate_percent"])
     print("Strategy experiments:", experiments_path)
-    print("Experiment candidates:", len(experiments["experiments"]))
+    print("Ablation variants (including baseline):", len(experiments["experiments"]))
+    print("Experiment candidates:", len(experiments["experiments"]) - 1)
     print("Experiment decision:", experiments["decision"])
     print("Raw candles:", args.output_dir / "candles.csv")
     print("Research only: true")
