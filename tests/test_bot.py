@@ -393,7 +393,7 @@ def test_quick_scan_skips_candidate_when_fresh_confluence_is_lost():
     assert analysis.await_count == 2
     assert sleep.await_count == 2
     messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
-    assert any("EURUSD" in message and "NO ENTRY" in message for message in messages)
+    assert any("EURUSD" in message and "SKIPPED" in message for message in messages)
     signals = [message for message in messages if "FRESH SIGNAL" in message]
     assert len(signals) == 1
     assert "GBPUSD" in signals[0]
@@ -423,7 +423,7 @@ def test_quick_scan_skips_candidate_when_payout_disappears_after_reanalysis():
     assert analysis.await_count == 2
     assert sleep.await_count == 2
     messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
-    assert any("EURUSD" in message and "NO ENTRY" in message for message in messages)
+    assert any("EURUSD" in message and "SKIPPED" in message for message in messages)
     signals = [message for message in messages if "FRESH SIGNAL" in message]
     assert len(signals) == 1
     assert "GBPUSD" in signals[0]
