@@ -386,9 +386,20 @@ async def button_handler(
                 concurrency=4,
             )
 
+            market_stats = scan.get("market_stats", {})
+            normal = market_stats.get("NORMAL", {})
+            otc = market_stats.get("OTC", {})
+            market_summary = (
+                f"NORMAL: {normal.get('scanned', 0)}/{normal.get('eligible', 0)} scanned "
+                f"• {normal.get('qualified', 0)} qualified\n"
+                f"OTC: {otc.get('scanned', 0)}/{otc.get('eligible', 0)} scanned "
+                f"• {otc.get('qualified', 0)} qualified"
+            )
+
             if scan["assets_scanned"] == 0:
                 await processing.edit_text(
                     "⚡ QUICK SCAN COMPLETE\n\n"
+                    f"{market_summary}\n\n"
                     "No supported active assets with verified payout at or above "
                     f"{minimum_payout}% were available.\nNo signal generated.",
                     reply_markup=main_menu(),
@@ -398,7 +409,8 @@ async def button_handler(
             if not scan["qualified"]:
                 await processing.edit_text(
                     "⚡ QUICK SCAN COMPLETE\n\n"
-                    f"Assets scanned: {scan['assets_scanned']}\n"
+                    f"{market_summary}\n"
+                    f"Total scanned: {scan['assets_scanned']}\n"
                     "Qualified setups: 0\n"
                     "No asset satisfied all four original strategy components.\n"
                     "The strategy was not relaxed.",
@@ -407,8 +419,9 @@ async def button_handler(
                 return
 
             await processing.edit_text(
-                f"⚡ QUICK SCAN: {len(scan['qualified'])} CANDIDATES\n"
-                "I will check them one at a time.\n"
+                f"⚡ QUICK SCAN: {len(scan['qualified'])} CANDIDATES\n\n"
+                f"{market_summary}\n\n"
+                "I will check qualified assets one at a time.\n"
                 "Select the announced pair. Recheck in 60 seconds."
             )
 
