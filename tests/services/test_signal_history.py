@@ -48,9 +48,8 @@ def test_history_is_isolated_by_chat_and_newest_first(repository):
     records = repository.recent(chat_id="one")
 
     assert [item.symbol for item in records] == ["AUDCAD", "EURUSD"]
-    assert second not in records
-    assert third in records
-    assert first in records
+    assert all(item.signal_id != second.signal_id for item in records)
+    assert {item.signal_id for item in records} == {first.signal_id, third.signal_id}
 
 
 @pytest.mark.parametrize("market", ["OTHER", "", None])
