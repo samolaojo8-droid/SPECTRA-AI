@@ -361,16 +361,16 @@ async def button_handler(
             minimum_payout = quick_scan_min_payout()
         except ValueError as exc:
             await query.message.edit_text(
-                f"QUICK SCAN CONFIGURATION ERROR\\n\\n{exc}",
+                f"QUICK SCAN CONFIGURATION ERROR\n\n{exc}",
                 reply_markup=main_menu(),
             )
             return
 
         processing = await query.message.edit_text(
-            "⚡ SPECTRA QUICK SCAN STARTED\\n\\n"
-            "Scanning NORMAL + OTC for all qualified assets.\\n"
-            f"Minimum verified payout: {minimum_payout}%\\n"
-            "Timeframe: 1 minute | Expiration: 1 minute\\n"
+            "⚡ SPECTRA QUICK SCAN STARTED\n\n"
+            "Scanning NORMAL + OTC for all qualified assets.\n"
+            f"Minimum verified payout: {minimum_payout}%\n"
+            "Timeframe: 1 minute | Expiration: 1 minute\n"
             "Signals are delivered sequentially. DEMO / READ-ONLY."
         )
         try:
@@ -389,29 +389,29 @@ async def button_handler(
 
             if scan["assets_scanned"] == 0:
                 await processing.edit_text(
-                    "⚡ QUICK SCAN COMPLETE\\n\\n"
+                    "⚡ QUICK SCAN COMPLETE\n\n"
                     "No supported active assets with verified payout at or above "
-                    f"{minimum_payout}% were available.\\nNo signal generated.",
+                    f"{minimum_payout}% were available.\nNo signal generated.",
                     reply_markup=main_menu(),
                 )
                 return
 
             if not scan["qualified"]:
                 await processing.edit_text(
-                    "⚡ QUICK SCAN COMPLETE\\n\\n"
-                    f"Assets scanned: {scan['assets_scanned']}\\n"
-                    "Qualified setups: 0\\n"
-                    "No asset satisfied all four original strategy components.\\n"
+                    "⚡ QUICK SCAN COMPLETE\n\n"
+                    f"Assets scanned: {scan['assets_scanned']}\n"
+                    "Qualified setups: 0\n"
+                    "No asset satisfied all four original strategy components.\n"
                     "The strategy was not relaxed.",
                     reply_markup=main_menu(),
                 )
                 return
 
             await processing.edit_text(
-                "⚡ QUICK SCAN FOUND QUALIFIED CANDIDATES\\n\\n"
-                f"Qualified candidates: {len(scan['qualified'])}\\n"
-                "Starting sequential preparation. I will send one asset at a time.\\n"
-                "Select each announced pair on Pocket Option. No READY button is required.\\n"
+                "⚡ QUICK SCAN FOUND QUALIFIED CANDIDATES\n\n"
+                f"Qualified candidates: {len(scan['qualified'])}\n"
+                "Starting sequential preparation. I will send one asset at a time.\n"
+                "Select each announced pair on Pocket Option. No READY button is required.\n"
                 "A fresh analysis is performed after the 1-minute preparation interval."
             )
 
@@ -446,13 +446,13 @@ async def button_handler(
                     continue
 
                 await query.message.reply_text(
-                    "🟡 SPECTRA — PREPARE ASSET\\n\\n"
-                    f"Queue: {index}/{len(scan['qualified'])}\\n"
-                    f"Pair: {candidate['symbol']}\\n"
-                    f"Market: {candidate['market']}\\n"
-                    f"Verified payout: {current_asset['payout_percent']}%\\n"
-                    "Chart timeframe: 1 minute\\n"
-                    "Expiration: 1 minute\\n\\n"
+                    "🟡 SPECTRA — PREPARE ASSET\n\n"
+                    f"Queue: {index}/{len(scan['qualified'])}\n"
+                    f"Pair: {candidate['symbol']}\n"
+                    f"Market: {candidate['market']}\n"
+                    f"Verified payout: {current_asset['payout_percent']}%\n"
+                    "Chart timeframe: 1 minute\n"
+                    "Expiration: 1 minute\n\n"
                     "Select this pair now. I will automatically recheck it after "
                     "the 1-minute preparation interval. No confirmation button needed."
                 )
@@ -504,10 +504,10 @@ async def button_handler(
 
                 if not fresh_ok or not still_available:
                     await query.message.reply_text(
-                        "🟠 SPECTRA — NO ENTRY\\n\\n"
-                        f"Pair: {candidate['symbol']} ({candidate['market']})\\n"
+                        "🟠 SPECTRA — NO ENTRY\n\n"
+                        f"Pair: {candidate['symbol']} ({candidate['market']})\n"
                         "The fresh four-component setup did not remain qualified, "
-                        "or its payout/availability could not be revalidated.\\n"
+                        "or its payout/availability could not be revalidated.\n"
                         "Instruction: WAIT — do not use the earlier scan result."
                     )
                     expired += 1
@@ -523,10 +523,10 @@ async def button_handler(
                     ).get_latest(candidate["symbol"], candidate["market"])
                 except PriceQuoteError as exc:
                     await query.message.reply_text(
-                        "🟠 SPECTRA — NO ENTRY\\n\\n"
-                        f"Pair: {candidate['symbol']} ({candidate['market']})\\n"
-                        "A fresh matching Pocket Option price could not be verified.\\n"
-                        f"Reason: {exc}\\n"
+                        "🟠 SPECTRA — NO ENTRY\n\n"
+                        f"Pair: {candidate['symbol']} ({candidate['market']})\n"
+                        "A fresh matching Pocket Option price could not be verified.\n"
+                        f"Reason: {exc}\n"
                         "Instruction: WAIT — no price-unsynchronised signal was issued."
                     )
                     expired += 1
@@ -538,9 +538,9 @@ async def button_handler(
                 quote_age = now.timestamp() - float(live_quote["timestamp"])
                 if quote_age < -1.0 or quote_age > 3.0:
                     await query.message.reply_text(
-                        "🟠 SPECTRA — NO ENTRY\\n\\n"
-                        f"Pair: {candidate['symbol']} ({candidate['market']})\\n"
-                        "The live price became stale before signal delivery.\\n"
+                        "🟠 SPECTRA — NO ENTRY\n\n"
+                        f"Pair: {candidate['symbol']} ({candidate['market']})\n"
+                        "The live price became stale before signal delivery.\n"
                         "Instruction: WAIT — run a fresh scan."
                     )
                     expired += 1
@@ -555,43 +555,43 @@ async def button_handler(
                 )
                 reference_price = (fresh.get("indicators") or {}).get("price")
                 await query.message.reply_text(
-                    "🟢 SPECTRA — FRESH SIGNAL (PRICE-SYNCED)\\n\\n"
-                    f"Pair: {candidate['symbol']}\\n"
-                    f"Market: {candidate['market']}\\n"
-                    f"Direction: {direction}\\n"
-                    f"Pocket Option live price: {live_quote['price']}\\n"
-                    f"Last completed-candle close: {reference_price}\\n"
-                    f"Live tick age at verification: {live_quote['age_seconds']:.2f}s\\n"
-                    "Price source: Pocket Option DEMO live tick\\n"
-                    "Chart timeframe: 1 minute\\n"
-                    "Expiration: 1 minute\\n"
-                    f"Entry window opens: {entry_time.strftime('%H:%M:%S')} UTC\\n"
-                    f"Expiry reference: {expiry_time.strftime('%H:%M:%S')} UTC\\n\\n"
+                    "🟢 SPECTRA — FRESH SIGNAL (PRICE-SYNCED)\n\n"
+                    f"Pair: {candidate['symbol']}\n"
+                    f"Market: {candidate['market']}\n"
+                    f"Direction: {direction}\n"
+                    f"Pocket Option live price: {live_quote['price']}\n"
+                    f"Last completed-candle close: {reference_price}\n"
+                    f"Live tick age at verification: {live_quote['age_seconds']:.2f}s\n"
+                    "Price source: Pocket Option DEMO live tick\n"
+                    "Chart timeframe: 1 minute\n"
+                    "Expiration: 1 minute\n"
+                    f"Entry window opens: {entry_time.strftime('%H:%M:%S')} UTC\n"
+                    f"Expiry reference: {expiry_time.strftime('%H:%M:%S')} UTC\n\n"
                     "PRICE RULE: confirm the Pocket Option chart still shows the "
                     "live price near the quoted value before entry. If it has moved "
-                    "materially or the entry time has passed, SKIP; do not chase.\\n"
-                    "All four original components passed on fresh analysis.\\n"
+                    "materially or the entry time has passed, SKIP; do not chase.\n"
+                    "All four original components passed on fresh analysis.\n"
                     "Manual DEMO only — SPECTRA places no orders."
                 )
                 delivered += 1
 
             await query.message.reply_text(
-                "🏁 QUICK SCAN QUEUE FINISHED\\n\\n"
-                f"Qualified candidates found: {len(scan['qualified'])}\\n"
-                f"Fresh directional signals delivered: {delivered}\\n"
-                f"Skipped / invalidated: {expired}\\n"
+                "🏁 QUICK SCAN QUEUE FINISHED\n\n"
+                f"Qualified candidates found: {len(scan['qualified'])}\n"
+                f"Fresh directional signals delivered: {delivered}\n"
+                f"Skipped / invalidated: {expired}\n"
                 "No trades were executed. Run QUICK SCAN again for a new queue.",
                 reply_markup=main_menu(),
             )
 
         except (CatalogError, MarketDataError, ValueError) as exc:
             await query.message.reply_text(
-                f"QUICK SCAN STOPPED\\n\\n{exc}\\nNo stale signal was issued."
+                f"QUICK SCAN STOPPED\n\n{exc}\nNo stale signal was issued."
             )
         except Exception:
             logger.exception("Unexpected sequential QUICK SCAN failure.")
             await query.message.reply_text(
-                "QUICK SCAN ERROR\\n\\nAn unexpected error occurred. "
+                "QUICK SCAN ERROR\n\nAn unexpected error occurred. "
                 "No stale signal was issued."
             )
 
