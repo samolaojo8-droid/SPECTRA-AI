@@ -20,6 +20,7 @@ from telegram.ext import (
 from config import config
 from engine.analysis_pipeline import AnalysisPipeline
 from data.market_data import MarketDataError
+from data.price_quote import PocketOptionPriceQuote, PriceQuoteError
 from data.pocket_option_catalog import PocketOptionCatalog, CatalogError, filter_catalog
 
 from data.live_stream import LiveMarketStream
@@ -512,27 +513,64 @@ async def button_handler(
                     expired += 1
                     continue
 
-                # Entry is the next minute boundary after fresh analysis,
-                # not the moment this Telegram message happens to arrive.
+                # Obtain a separate live tick from the same Pocket Option
+                # DEMO feed. Historical candle close is not treated as the
+                # current executable chart price.
+                try:
+                    live_quote = await PocketOptionPriceQuote(
+                        timeout=8.0,
+                        max_age_seconds=3.0,
+                    ).get_latest(candidate["symbol"], candidate["market"])
+                except PriceQuoteError as exc:
+                    await query.message.reply_text(
+                        "🟠 SPECTRA — NO ENTRY\\n\\n"
+                        f"Pair: {candidate['symbol']} ({candidate['market']})\\n"
+                        "A fresh matching Pocket Option price could not be verified.\\n"
+                        f"Reason: {exc}\\n"
+                        "Instruction: WAIT — no price-unsynchronised signal was issued."
+                    )
+                    expired += 1
+                    continue
+
+                # Recheck quote age after the socket has returned and before
+                # composing the signal. Fail closed on stale/future timestamps.
                 now = datetime.now(timezone.utc)
+                quote_age = now.timestamp() - float(live_quote["timestamp"])
+                if quote_age < -1.0 or quote_age > 3.0:
+                    await query.message.reply_text(
+                        "🟠 SPECTRA — NO ENTRY\\n\\n"
+                        f"Pair: {candidate['symbol']} ({candidate['market']})\\n"
+                        "The live price became stale before signal delivery.\\n"
+                        "Instruction: WAIT — run a fresh scan."
+                    )
+                    expired += 1
+                    continue
+
+                # Entry is the next minute boundary after price verification.
                 entry_time = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
                 expiry_time = entry_time + timedelta(minutes=1)
                 direction = (
                     "🟢 CALL / BUY" if fresh["signal"] == "BUY"
                     else "🔴 PUT / SELL"
                 )
+                reference_price = (fresh.get("indicators") or {}).get("price")
                 await query.message.reply_text(
-                    "🟢 SPECTRA — FRESH SIGNAL\\n\\n"
+                    "🟢 SPECTRA — FRESH PRICE-SYNCED SIGNAL\\n\\n"
                     f"Pair: {candidate['symbol']}\\n"
                     f"Market: {candidate['market']}\\n"
                     f"Direction: {direction}\\n"
+                    f"Pocket Option live price: {live_quote['price']}\\n"
+                    f"Last completed-candle close: {reference_price}\\n"
+                    f"Live tick age at verification: {live_quote['age_seconds']:.2f}s\\n"
+                    "Price source: Pocket Option DEMO live tick\\n"
                     "Chart timeframe: 1 minute\\n"
                     "Expiration: 1 minute\\n"
                     f"Entry window opens: {entry_time.strftime('%H:%M:%S')} UTC\\n"
                     f"Expiry reference: {expiry_time.strftime('%H:%M:%S')} UTC\\n\\n"
-                    "ENTRY RULE: enter only at the stated next-candle open. "
-                    "If that time has passed, SKIP this signal; do not chase it.\\n"
-                    "All four original components passed on the fresh analysis.\\n"
+                    "PRICE RULE: confirm the Pocket Option chart still shows the "
+                    "live price near the quoted value before entry. If it has moved "
+                    "materially or the entry time has passed, SKIP; do not chase.\\n"
+                    "All four original components passed on fresh analysis.\\n"
                     "Manual DEMO only — SPECTRA places no orders."
                 )
                 delivered += 1
