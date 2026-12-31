@@ -234,3 +234,184 @@ def test_quick_scan_button_reports_no_qualified_setup(monkeypatch):
     final_message = processing_message.edit_text.await_args.args[0]
     assert "No supported active assets" in final_message
     assert "No signal generated" in final_message
+
+
+
+def _quick_scan_asset(symbol, market="NORMAL", payout=85):
+    return {
+        "symbol": symbol,
+        "market": market,
+        "asset_type": "currency",
+        "is_active": True,
+        "sdk_supported": True,
+        "payout_percent": payout,
+        "payout_verified": True,
+    }
+
+
+def _fresh_qualified_result(signal="BUY"):
+    return {
+        "status": "SUCCESS",
+        "qualified": True,
+        "signal_ready": True,
+        "signal": signal,
+        "score": 100,
+        "strategy": {
+            "checks": {
+                "ema20": {"passed": True},
+                "ema50": {"passed": True},
+                "rsi14": {"passed": True},
+                "williams_fractals": {"passed": True},
+            }
+        },
+    }
+
+
+def _fresh_wait_result():
+    result = _fresh_qualified_result("WAIT")
+    result["qualified"] = False
+    result["signal_ready"] = False
+    result["score"] = 75
+    result["strategy"]["checks"]["rsi14"]["passed"] = False
+    return result
+
+
+def _catalog_with(*assets):
+    from datetime import datetime, timezone
+
+    return {
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "assets": list(assets),
+    }
+
+
+def _quick_scan_result(*candidates):
+    return {
+        "assets_scanned": len(candidates),
+        "qualified_count": len(candidates),
+        "qualified": list(candidates),
+    }
+
+
+def _prepare_quick_scan_test(monkeypatch, candidates, catalog_snapshots, fresh_results):
+    from unittest.mock import patch
+
+    catalog_client = MagicMock()
+    catalog_client.fetch = AsyncMock(side_effect=catalog_snapshots)
+
+    update = make_callback_update("quick_scan")
+    context = make_context()
+    processing_message = SimpleNamespace(edit_text=AsyncMock())
+    update.callback_query.message.edit_text.return_value = processing_message
+
+    patches = [
+        patch("main.PocketOptionCatalog", return_value=catalog_client),
+        patch("main.run_quick_scan", new_callable=AsyncMock, return_value=_quick_scan_result(*candidates)),
+        patch("main.run_analysis", new_callable=AsyncMock, side_effect=fresh_results),
+        patch("main.asyncio.sleep", new_callable=AsyncMock),
+    ]
+    return update, context, processing_message, catalog_client, patches
+
+
+def test_quick_scan_delivers_multiple_candidates_sequentially_with_fresh_analysis():
+    from unittest.mock import patch
+
+    candidates = [
+        {"symbol": "EURUSD", "market": "NORMAL", "payout_percent": 90},
+        {"symbol": "GBPUSD_otc", "market": "OTC", "payout_percent": 85},
+    ]
+    snapshots = [
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD_otc", "OTC", 85)),
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD_otc", "OTC", 85)),
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD_otc", "OTC", 85)),
+        _catalog_with(_quick_scan_asset("GBPUSD_otc", "OTC", 85)),
+        _catalog_with(_quick_scan_asset("GBPUSD_otc", "OTC", 85)),
+    ]
+    update, context, processing, catalog_client, patches = _prepare_quick_scan_test(
+        None, candidates, snapshots, [_fresh_qualified_result("BUY"), _fresh_qualified_result("SELL")]
+    )
+
+    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep:
+        run_async(main.button_handler(update, context))
+
+    assert catalog_client.fetch.await_count == 5
+    assert analysis.await_args_list[0].kwargs == {"symbol": "EURUSD", "market": "NORMAL"}
+    assert analysis.await_args_list[1].kwargs == {"symbol": "GBPUSD_otc", "market": "OTC"}
+    assert sleep.await_args_list == [((60,),), ((60,),)]
+
+    messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
+    signal_messages = [message for message in messages if "FRESH SIGNAL" in message]
+    assert len(signal_messages) == 2
+    assert "CALL / BUY" in signal_messages[0]
+    assert "PUT / SELL" in signal_messages[1]
+    assert "QUICK SCAN QUEUE FINISHED" in messages[-1]
+
+    # Each issued signal must reference a one-minute entry-to-expiry interval.
+    import re
+    from datetime import datetime, timedelta
+
+    for message in signal_messages:
+        entry = re.search(r"Entry window opens: (\d{2}:\d{2}:\d{2}) UTC", message)
+        expiry = re.search(r"Expiry reference: (\d{2}:\d{2}:\d{2}) UTC", message)
+        assert entry and expiry
+        entry_time = datetime.strptime(entry.group(1), "%H:%M:%S")
+        expiry_time = datetime.strptime(expiry.group(1), "%H:%M:%S")
+        assert expiry_time - entry_time == timedelta(minutes=1)
+
+
+def test_quick_scan_skips_candidate_when_fresh_confluence_is_lost():
+    candidates = [
+        {"symbol": "EURUSD", "market": "NORMAL", "payout_percent": 90},
+        {"symbol": "GBPUSD", "market": "NORMAL", "payout_percent": 85},
+    ]
+    snapshots = [
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("GBPUSD", payout=85)),
+    ]
+    update, context, _, catalog_client, patches = _prepare_quick_scan_test(
+        None, candidates, snapshots, [_fresh_wait_result(), _fresh_qualified_result("SELL")]
+    )
+
+    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep:
+        run_async(main.button_handler(update, context))
+
+    assert analysis.await_count == 2
+    assert sleep.await_count == 2
+    messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
+    assert any("EURUSD" in message and "NO ENTRY" in message for message in messages)
+    signals = [message for message in messages if "FRESH SIGNAL" in message]
+    assert len(signals) == 1
+    assert "GBPUSD" in signals[0]
+    assert "PUT / SELL" in signals[0]
+
+
+def test_quick_scan_skips_candidate_when_payout_disappears_after_reanalysis():
+    candidates = [
+        {"symbol": "EURUSD", "market": "NORMAL", "payout_percent": 90},
+        {"symbol": "GBPUSD", "market": "NORMAL", "payout_percent": 85},
+    ]
+    snapshots = [
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("EURUSD", payout=90), _quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("GBPUSD", payout=85)),
+        _catalog_with(_quick_scan_asset("GBPUSD", payout=85)),
+    ]
+    update, context, _, catalog_client, patches = _prepare_quick_scan_test(
+        None, candidates, snapshots, [_fresh_qualified_result("BUY"), _fresh_qualified_result("SELL")]
+    )
+
+    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep:
+        run_async(main.button_handler(update, context))
+
+    assert catalog_client.fetch.await_count == 5
+    assert analysis.await_count == 2
+    assert sleep.await_count == 2
+    messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
+    assert any("EURUSD" in message and "NO ENTRY" in message for message in messages)
+    signals = [message for message in messages if "FRESH SIGNAL" in message]
+    assert len(signals) == 1
+    assert "GBPUSD" in signals[0]
