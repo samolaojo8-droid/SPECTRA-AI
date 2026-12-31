@@ -328,6 +328,7 @@ async def button_handler(
 
     # --------------------------------------------------------
     # ANALYSIS: MARKET -> PAYOUT -> ASSET -> ANALYSIS
+    # Inline navigation replaces this message instead of stacking messages.
     # --------------------------------------------------------
 
     if query.data == "analyze":
@@ -338,18 +339,18 @@ async def button_handler(
             ],
             [InlineKeyboardButton("⬅️ Main menu", callback_data="home")],
         ])
-        await query.message.reply_text(
+        await query.message.edit_text(
             "SELECT MARKET\n\nChoose the Pocket Option market to scan.\n\nExecution: DEMO / READ-ONLY",
             reply_markup=keyboard,
         )
 
     elif query.data == "home":
-        await query.message.reply_text(WELCOME_MESSAGE, reply_markup=main_menu())
+        await query.message.edit_text(WELCOME_MESSAGE, reply_markup=main_menu())
 
     elif query.data.startswith("market|"):
         market = query.data.split("|", 1)[1].upper()
         if market not in {"NORMAL", "OTC"}:
-            await query.message.reply_text("Invalid market selection.")
+            await query.message.edit_text("Invalid market selection.")
             return
         context.user_data["spectra_market"] = market
         keyboard = InlineKeyboardMarkup([
@@ -360,7 +361,7 @@ async def button_handler(
             [InlineKeyboardButton("Below 70%", callback_data=f"payout|{market}|0|69")],
             [InlineKeyboardButton("⬅️ Main menu", callback_data="home")],
         ])
-        await query.message.reply_text(
+        await query.message.edit_text(
             f"SELECT PAYOUT RANGE\n\nMarket: {market}\nChoose the minimum payout you want.",
             reply_markup=keyboard,
         )
@@ -375,7 +376,7 @@ async def button_handler(
             page = int(page_text)
         market = market.upper()
         minimum, maximum = int(minimum_text), int(maximum_text)
-        processing = await query.message.reply_text(
+        processing = await query.message.edit_text(
             "Refreshing Pocket Option DEMO assets and live payouts. Please wait..."
         )
         try:
@@ -426,12 +427,12 @@ async def button_handler(
     elif query.data.startswith("asset|"):
         parts = query.data.split("|", 4)
         if len(parts) != 5:
-            await query.message.reply_text("Invalid asset selection.")
+            await query.message.edit_text("Invalid asset selection.")
             return
         _, market, minimum_text, maximum_text, symbol = parts
         market = market.upper()
         minimum, maximum = int(minimum_text), int(maximum_text)
-        processing = await query.message.reply_text(
+        processing = await query.message.edit_text(
             f"Rechecking live payout and retrieving 1-minute candles for {symbol}..."
         )
         try:
@@ -557,7 +558,7 @@ OTC demo candle subscription verified.
 Execution: READ-ONLY
 """
 
-        await query.message.reply_text(
+        await query.message.edit_text(
             message,
             reply_markup=main_menu(),
         )
@@ -577,7 +578,7 @@ Signal history storage has not yet
 been connected.
 """
 
-        await query.message.reply_text(
+        await query.message.edit_text(
             message,
             reply_markup=main_menu(),
         )
@@ -608,7 +609,7 @@ Execution: Manual only
 Analysis: Research mode
 """
 
-        await query.message.reply_text(
+        await query.message.edit_text(
             message,
             reply_markup=main_menu(),
         )
@@ -619,7 +620,7 @@ Analysis: Research mode
 
     else:
 
-        await query.message.reply_text(
+        await query.message.edit_text(
             "Unknown command.",
             reply_markup=main_menu(),
         )
