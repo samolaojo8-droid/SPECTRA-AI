@@ -2,7 +2,7 @@ import asyncio
 import logging
 import os
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from telegram import (
     Update,
@@ -515,10 +515,8 @@ async def button_handler(
                 # Entry is the next minute boundary after fresh analysis,
                 # not the moment this Telegram message happens to arrive.
                 now = datetime.now(timezone.utc)
-                entry_time = now.replace(second=0, microsecond=0) + __import__(
-                    "datetime"
-                ).timedelta(minutes=1)
-                expiry_time = entry_time + __import__("datetime").timedelta(minutes=1)
+                entry_time = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+                expiry_time = entry_time + timedelta(minutes=1)
                 direction = (
                     "🟢 CALL / BUY" if fresh["signal"] == "BUY"
                     else "🔴 PUT / SELL"
