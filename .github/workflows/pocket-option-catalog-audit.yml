@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 10
     env:
       PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
       PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
 
     steps:
