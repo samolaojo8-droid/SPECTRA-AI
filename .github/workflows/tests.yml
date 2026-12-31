@@ -12,6 +12,7 @@ on:
       - main
       - master
       - sprint4-dev
+      - "integration/**"
   workflow_dispatch:
 
 jobs:
