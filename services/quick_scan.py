@@ -1,0 +1,132 @@
+"""Read-only cross-market QUICK SCAN for qualified four-component setups."""
+from __future__ import annotations
+
+import asyncio
+import os
+from typing import Any, Awaitable, Callable
+
+from data.pocket_option_catalog import filter_catalog
+
+
+REQUIRED_CHECKS = {
+    "ema20",
+    "ema50",
+    "rsi14",
+    "williams_fractals",
+}
+
+
+def quick_scan_min_payout() -> int:
+    """Return the configured minimum payout (default 80%)."""
+    raw = os.getenv("QUICK_SCAN_MIN_PAYOUT", "80")
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("QUICK_SCAN_MIN_PAYOUT must be an integer from 0 to 100.") from exc
+    if not 0 <= value <= 100:
+        raise ValueError("QUICK_SCAN_MIN_PAYOUT must be between 0 and 100.")
+    return value
+
+
+async def run_quick_scan(
+    catalog: dict[str, Any],
+    analysis_runner: Callable[..., Awaitable[dict[str, Any]]],
+    *,
+    minimum_payout: int = 80,
+    max_assets: int = 20,
+    concurrency: int = 4,
+) -> dict[str, Any]:
+    """Analyse payout-qualified NORMAL and OTC assets; never relax strategy rules.
+
+    Candidates are ranked by verified payout only after all four baseline
+    components qualify. A payout ranking is not a prediction of win probability.
+    """
+    if isinstance(minimum_payout, bool) or not isinstance(minimum_payout, int) or not 0 <= minimum_payout <= 100:
+        raise ValueError("minimum_payout must be an integer from 0 to 100.")
+    if isinstance(max_assets, bool) or not isinstance(max_assets, int) or max_assets < 1:
+        raise ValueError("max_assets must be a positive integer.")
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+        raise ValueError("concurrency must be a positive integer.")
+
+    assets = []
+    for market in ("NORMAL", "OTC"):
+        assets.extend(filter_catalog(catalog, market, minimum_payout, 100))
+
+    # Deduplicate defensively by (market, symbol), then prioritize payout.
+    unique = {}
+    for asset in assets:
+        unique[(asset["market"], asset["symbol"])] = asset
+    ordered = sorted(
+        unique.values(),
+        key=lambda item: (-item["payout_percent"], item["market"], item["symbol"]),
+    )
+    selected = ordered[:max_assets]
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def evaluate(asset: dict[str, Any]) -> dict[str, Any]:
+        async with semaphore:
+            try:
+                result = await analysis_runner(
+                    symbol=asset["symbol"],
+                    market=asset["market"],
+                )
+            except Exception as exc:
+                return {
+                    "symbol": asset["symbol"],
+                    "market": asset["market"],
+                    "payout_percent": asset["payout_percent"],
+                    "qualified": False,
+                    "error": type(exc).__name__,
+                }
+
+        strategy = result.get("strategy") or {}
+        checks = strategy.get("checks") or {}
+        all_checks_passed = (
+            set(checks) == REQUIRED_CHECKS
+            and all(
+                isinstance(checks.get(name), dict)
+                and checks[name].get("passed") is True
+                for name in REQUIRED_CHECKS
+            )
+        )
+        qualified = (
+            result.get("status") == "SUCCESS"
+            and result.get("qualified") is True
+            and result.get("signal_ready") is True
+            and result.get("signal") in {"BUY", "SELL"}
+            and result.get("score") == 100
+            and all_checks_passed
+        )
+        return {
+            "symbol": asset["symbol"],
+            "market": asset["market"],
+            "payout_percent": asset["payout_percent"],
+            "signal": result.get("signal") if qualified else "WAIT",
+            "score": result.get("score", 0),
+            "qualified": qualified,
+            "retrieved_at": result.get("retrieved_at"),
+            "checks": checks,
+        }
+
+    results = await asyncio.gather(*(evaluate(asset) for asset in selected))
+    qualified = [item for item in results if item["qualified"]]
+    qualified.sort(
+        key=lambda item: (
+            -item["payout_percent"],
+            item["market"],
+            item["symbol"],
+        )
+    )
+    return {
+        "assets_available": len(ordered),
+        "assets_scanned": len(selected),
+        "assets_skipped_by_limit": max(0, len(ordered) - len(selected)),
+        "minimum_payout": minimum_payout,
+        "qualified_count": len(qualified),
+        "qualified": qualified,
+        "results": results,
+        "catalog_retrieved_at": catalog.get("retrieved_at"),
+        "research_only": True,
+        "trading_enabled": False,
+        "orders_placed": False,
+    }
