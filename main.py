@@ -17,6 +17,7 @@ from telegram.ext import (
 from config import config
 from engine.analysis_pipeline import AnalysisPipeline
 from data.market_data import MarketDataError
+from data.pocket_option_catalog import PocketOptionCatalog, CatalogError, filter_catalog
 
 from data.live_stream import LiveMarketStream
 from data.stream_coordinator import StreamCoordinator
@@ -192,15 +193,16 @@ No automated trades are executed.
 # ANALYSIS ENGINE
 # ============================================================
 
-async def run_analysis():
+async def run_analysis(symbol=DEFAULT_SYMBOL, market=DEFAULT_MARKET):
 
     pipeline = AnalysisPipeline()
 
     return await pipeline.analyze(
-        symbol=DEFAULT_SYMBOL,
-        market=DEFAULT_MARKET,
+        symbol=symbol,
+        market=market,
         timeframe=DEFAULT_TIMEFRAME,
         limit=300,
+        include_research=True,
     )
 
 
@@ -320,95 +322,163 @@ async def button_handler(
     await query.answer()
 
     # --------------------------------------------------------
-    # ANALYZE
+    # ANALYSIS: MARKET -> PAYOUT -> ASSET -> ANALYSIS
     # --------------------------------------------------------
 
     if query.data == "analyze":
-
-        processing_message = await query.message.reply_text(
-            f"""
-🔍 MARKET ANALYSIS
-
-Asset: {DEFAULT_SYMBOL}
-Market: {DEFAULT_MARKET}
-
-Retrieving reliable market data...
-
-SPECTRA is validating market candles
-before evaluating the configured strategy.
-
-Please wait.
-
-Execution: READ-ONLY
-""",
-            reply_markup=main_menu(),
+        keyboard = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton("NORMAL", callback_data="market|NORMAL"),
+                InlineKeyboardButton("OTC", callback_data="market|OTC"),
+            ],
+            [InlineKeyboardButton("⬅️ Main menu", callback_data="home")],
+        ])
+        await query.message.reply_text(
+            "SELECT MARKET\n\nChoose the Pocket Option market to scan.\n\nExecution: DEMO / READ-ONLY",
+            reply_markup=keyboard,
         )
 
+    elif query.data == "home":
+        await query.message.reply_text(WELCOME_MESSAGE, reply_markup=main_menu())
+
+    elif query.data.startswith("market|"):
+        market = query.data.split("|", 1)[1].upper()
+        if market not in {"NORMAL", "OTC"}:
+            await query.message.reply_text("Invalid market selection.")
+            return
+        context.user_data["spectra_market"] = market
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("95–100%", callback_data=f"payout|{market}|95|100")],
+            [InlineKeyboardButton("90–94%", callback_data=f"payout|{market}|90|94")],
+            [InlineKeyboardButton("80–89%", callback_data=f"payout|{market}|80|89")],
+            [InlineKeyboardButton("70–79%", callback_data=f"payout|{market}|70|79")],
+            [InlineKeyboardButton("Below 70%", callback_data=f"payout|{market}|0|69")],
+            [InlineKeyboardButton("⬅️ Main menu", callback_data="home")],
+        ])
+        await query.message.reply_text(
+            f"SELECT PAYOUT RANGE\n\nMarket: {market}\nChoose the minimum payout you want.",
+            reply_markup=keyboard,
+        )
+
+    elif query.data.startswith("payout|") or query.data.startswith("assets_page|"):
+        parts = query.data.split("|")
+        if parts[0] == "payout":
+            _, market, minimum_text, maximum_text = parts
+            page = 0
+        else:
+            _, market, minimum_text, maximum_text, page_text = parts
+            page = int(page_text)
+        market = market.upper()
+        minimum, maximum = int(minimum_text), int(maximum_text)
+        processing = await query.message.reply_text(
+            "Refreshing Pocket Option DEMO assets and live payouts. Please wait..."
+        )
         try:
+            catalog = await PocketOptionCatalog().fetch()
+            assets = filter_catalog(catalog, market, minimum, maximum)
+            assets = [item for item in assets if item.get("payout_verified")]
+            if not assets:
+                await processing.edit_text(
+                    f"No active {market} assets with a verified payout between {minimum}% and {maximum}% were returned.\n\nNo stale or unverified payout will be shown."
+                )
+                return
+            page_size = 20
+            page_count = (len(assets) + page_size - 1) // page_size
+            page = max(0, min(page, page_count - 1))
+            selected = assets[page * page_size:(page + 1) * page_size]
+            rows = []
+            for item in selected:
+                symbol = item["symbol"]
+                payout = item["payout_percent"]
+                label = f"{symbol} — {payout}%"
+                rows.append([InlineKeyboardButton(
+                    label,
+                    callback_data=f"asset|{market}|{minimum}|{maximum}|{symbol}",
+                )])
+            navigation = []
+            if page > 0:
+                navigation.append(InlineKeyboardButton(
+                    "⬅️ Previous",
+                    callback_data=f"assets_page|{market}|{minimum}|{maximum}|{page-1}",
+                ))
+            if page + 1 < page_count:
+                navigation.append(InlineKeyboardButton(
+                    "Next ➡️",
+                    callback_data=f"assets_page|{market}|{minimum}|{maximum}|{page+1}",
+                ))
+            if navigation:
+                rows.append(navigation)
+            rows.append([InlineKeyboardButton("⬅️ Main menu", callback_data="home")])
+            await processing.edit_text(
+                f"AVAILABLE ASSETS\n\nMarket: {market}\nPayout range: {minimum}–{maximum}%\nAssets found: {len(assets)}\nCatalogue retrieved: {catalog['retrieved_at']}\n\nSelect an asset. Its payout will be checked again before analysis.",
+                reply_markup=InlineKeyboardMarkup(rows),
+            )
+        except (CatalogError, ValueError) as exc:
+            await processing.edit_text(
+                f"ASSET DISCOVERY UNAVAILABLE\n\n{exc}\n\nNo asset was offered because current payout data could not be verified."
+            )
 
-            result = await run_analysis()
+    elif query.data.startswith("asset|"):
+        parts = query.data.split("|", 4)
+        if len(parts) != 5:
+            await query.message.reply_text("Invalid asset selection.")
+            return
+        _, market, minimum_text, maximum_text, symbol = parts
+        market = market.upper()
+        minimum, maximum = int(minimum_text), int(maximum_text)
+        processing = await query.message.reply_text(
+            f"Rechecking live payout and retrieving 1-minute candles for {symbol}..."
+        )
+        try:
+            catalog = await PocketOptionCatalog().fetch()
+            matching = filter_catalog(catalog, market, minimum, maximum)
+            asset = next((item for item in matching if item["symbol"] == symbol), None)
+            if asset is None:
+                await processing.edit_text(
+                    f"{symbol} is no longer active in the selected payout range, or its payout could not be verified. Please start analysis again."
+                )
+                return
 
-            await processing_message.edit_text(
-                format_analysis(result),
+            result = await run_analysis(symbol=symbol, market=market)
+            retrieved_at = catalog["retrieved_at"]
+            age_seconds = max(
+                0.0,
+                (datetime.now(timezone.utc) - datetime.fromisoformat(retrieved_at)).total_seconds(),
+            )
+            if age_seconds > 60:
+                await processing.edit_text(
+                    f"ANALYSIS WITHHELD\n\nThe payout snapshot became stale ({age_seconds:.0f} seconds old). No signal is being presented. Please analyze the asset again."
+                )
+                return
+
+            message = format_analysis(result)
+            research = result.get("seven_component_research") or {}
+            research_signal = research.get("signal", "NO TRADE")
+            research_checks = research.get("checks", {})
+            passed = sum(bool(item.get("passed")) for item in research_checks.values())
+            research_text = (
+                f"\n\nSEVEN-COMPONENT RESEARCH CANDIDATE\n"
+                f"Candidate: {research_signal}\n"
+                f"Checks passed: {passed}/7\n"
+                f"Status: RESEARCH ONLY — NOT A PRODUCTION SIGNAL"
+            )
+            payout_text = (
+                f"\n\nVerified payout: {asset['payout_percent']}%"
+                f"\nPayout retrieved: {retrieved_at}"
+                f"\nMarket: {market}"
+            )
+            await processing.edit_text(
+                message + payout_text + research_text,
                 reply_markup=main_menu(),
             )
-
-            logger.info(
-                "Analysis completed. Symbol=%s Market=%s "
-                "Signal=%s Score=%s Qualified=%s",
-                result.get("symbol"),
-                result.get("market"),
-                result.get("signal"),
-                result.get("score"),
-                result.get("qualified"),
+        except (CatalogError, MarketDataError, ValueError) as exc:
+            await processing.edit_text(
+                f"ANALYSIS UNAVAILABLE\n\n{exc}\n\nNo signal was issued."
             )
-
-        except MarketDataError as exc:
-
-            logger.exception(
-                "Market analysis failed."
-            )
-
-            await processing_message.edit_text(
-                f"""
-🚫 ANALYSIS FAILED
-
-Asset: {DEFAULT_SYMBOL}
-Market: {DEFAULT_MARKET}
-
-SPECTRA could not validate the
-market data required for analysis.
-
-Reason:
-{str(exc)}
-
-No signal was issued.
-
-Execution: READ-ONLY
-""",
-                reply_markup=main_menu(),
-            )
-
         except Exception:
-
-            logger.exception(
-                "Unexpected Telegram analysis error."
-            )
-
-            await processing_message.edit_text(
-                """
-🚫 ANALYSIS ERROR
-
-An unexpected error occurred while
-processing the analysis.
-
-No signal was issued.
-
-Check the application logs.
-
-Execution: READ-ONLY
-""",
-                reply_markup=main_menu(),
+            logger.exception("Unexpected selected-asset analysis error.")
+            await processing.edit_text(
+                "ANALYSIS ERROR\n\nAn unexpected error occurred. No signal was issued."
             )
 
     # --------------------------------------------------------
