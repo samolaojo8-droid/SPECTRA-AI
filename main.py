@@ -387,7 +387,7 @@ async def button_handler(
                 catalog,
                 run_analysis,
                 minimum_payout=minimum_payout,
-                max_assets=20,
+                max_assets=10,
                 concurrency=4,
             )
 
@@ -425,7 +425,7 @@ async def button_handler(
                     "The final payout snapshot is stale. No candidate was displayed."
                 )
 
-            winner = None
+            refreshed_candidates = []
             for candidate in scan["qualified"]:
                 matching = filter_catalog(
                     final_catalog,
@@ -441,8 +441,16 @@ async def button_handler(
                     None,
                 )
                 if current is not None:
-                    winner = (candidate, current)
-                    break
+                    refreshed_candidates.append((candidate, current))
+
+            refreshed_candidates.sort(
+                key=lambda pair: (
+                    -pair[1]["payout_percent"],
+                    pair[1]["market"],
+                    pair[1]["symbol"],
+                )
+            )
+            winner = refreshed_candidates[0] if refreshed_candidates else None
 
             if winner is None:
                 await processing.edit_text(
