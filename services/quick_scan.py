@@ -48,19 +48,21 @@ async def run_quick_scan(
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError("concurrency must be a positive integer.")
 
-    assets = []
+    # Reserve a quota for each market so a high-payout NORMAL catalogue
+    # cannot crowd every OTC asset (or vice versa) out of the scan.
+    selected = []
+    assets_available = 0
     for market in ("NORMAL", "OTC"):
-        assets.extend(filter_catalog(catalog, market, minimum_payout, 100))
+        market_assets = filter_catalog(catalog, market, minimum_payout, 100)
+        market_assets.sort(
+            key=lambda item: (-item["payout_percent"], item["symbol"])
+        )
+        assets_available += len(market_assets)
+        selected.extend(market_assets[:max_assets])
 
-    # Deduplicate defensively by (market, symbol), then prioritize payout.
-    unique = {}
-    for asset in assets:
-        unique[(asset["market"], asset["symbol"])] = asset
-    ordered = sorted(
-        unique.values(),
-        key=lambda item: (-item["payout_percent"], item["market"], item["symbol"]),
+    selected.sort(
+        key=lambda item: (-item["payout_percent"], item["market"], item["symbol"])
     )
-    selected = ordered[:max_assets]
     semaphore = asyncio.Semaphore(concurrency)
 
     async def evaluate(asset: dict[str, Any]) -> dict[str, Any]:
@@ -118,9 +120,9 @@ async def run_quick_scan(
         )
     )
     return {
-        "assets_available": len(ordered),
+        "assets_available": assets_available,
         "assets_scanned": len(selected),
-        "assets_skipped_by_limit": max(0, len(ordered) - len(selected)),
+        "assets_skipped_by_limit": max(0, assets_available - len(selected)),
         "minimum_payout": minimum_payout,
         "qualified_count": len(qualified),
         "qualified": qualified,
