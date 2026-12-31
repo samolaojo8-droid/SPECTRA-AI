@@ -40,6 +40,11 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=getattr(logging, config.LOG_LEVEL.upper(), logging.INFO),
 )
+# HTTPX logs request URLs at INFO level. Telegram Bot API URLs embed the
+# bot token in the path (/bot<TOKEN>/...), so suppress request-level logs.
+# Keep WARNING and above so transport failures remain visible without exposing
+# credentials through normal request logging.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 logger = logging.getLogger("SPECTRA-AI")
 
