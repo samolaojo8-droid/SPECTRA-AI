@@ -30,6 +30,9 @@ class Emitter:
     async def subscribe_to_asset(self, asset):
         self.client.subscribed.append(str(getattr(asset, "value", asset)))
 
+    async def change_asset(self, request):
+        self.client.changed_asset = request
+
 
 class FakeClient:
     def __init__(self, updates=None):
@@ -39,6 +42,7 @@ class FakeClient:
         self.subscribed = []
         self.auth_payload = None
         self.disconnect_called = False
+        self.changed_asset = None
 
     async def connect(self, region):
         await self.on.connect.callback()
@@ -81,6 +85,8 @@ def test_latest_price_is_from_exact_normal_asset_and_fresh_tick():
         assert quote["account_mode"] == "DEMO"
         assert fake.subscribed == ["EURUSD"]
         assert fake.auth_payload.is_demo == 1
+        assert fake.changed_asset.period == 60
+        assert str(getattr(fake.changed_asset.asset, "value", fake.changed_asset.asset)) == "EURUSD"
         assert fake.disconnect_called
     run(scenario())
 
@@ -94,6 +100,8 @@ def test_otc_price_uses_otc_provider_asset():
         assert quote["provider_symbol"] == "EURUSD_otc"
         assert quote["price"] == 1.205
         assert fake.subscribed == ["EURUSD_otc"]
+        assert str(getattr(fake.changed_asset.asset, "value", fake.changed_asset.asset)) == "EURUSD_otc"
+        assert fake.changed_asset.period == 60
     run(scenario())
 
 
