@@ -164,6 +164,7 @@ class PersistentStream:
             )
 
         self.running = True
+        coordinator_stream = None
 
         logger.info(
             "Starting persistent candle stream. "
@@ -280,7 +281,14 @@ class PersistentStream:
 
         finally:
 
-            self.running = False
+            # Release the coordinator so the stream can be restarted.
+            close = getattr(coordinator_stream, "aclose", None)
+
+            try:
+                if close is not None:
+                    await close()
+            finally:
+                self.running = False
 
             logger.info(
                 "Persistent stream stopped. "
@@ -291,10 +299,22 @@ class PersistentStream:
                 self.persistence_errors,
             )
 
+    def health(self) -> str:
+
+        check = getattr(self.coordinator, "health", None)
+
+        if check is not None and (self.running or check() == "failed"):
+            return check()
+
+        return "unknown" if self.running else "stopped"
+
     def get_status(self) -> Dict[str, Any]:
 
         return {
             "running": self.running,
+            "health": self.health(),
+            "last_error": getattr(self.coordinator, "last_error", None),
+            "last_error_at": getattr(self.coordinator, "last_error_at", None),
             "candles_received": self.candles_received,
             "candles_saved": self.candles_saved,
             "duplicates": self.duplicates,

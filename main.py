@@ -324,6 +324,31 @@ No orders are placed by SPECTRA-AI.
 
 
 # ============================================================
+# STREAM HEALTH
+# ============================================================
+
+def describe_stream_health(service, market):
+
+    if service is None:
+        return "Live stream: NOT RUNNING"
+
+    for stream in service.get_status()["streams"]:
+
+        if stream.get("market") != market:
+            continue
+
+        health = str(stream.get("health", "unknown")).upper()
+        line = f"Live stream: {health}"
+
+        if health != "HEALTHY" and stream.get("last_error"):
+            line += f"\nLast error: {stream['last_error']}"
+
+        return line
+
+    return "Live stream: NOT RUNNING"
+
+
+# ============================================================
 # CALLBACK HANDLER
 # ============================================================
 
@@ -836,6 +861,10 @@ async def button_handler(
             else "Disabled"
         )
 
+        service = context.application.bot_data.get("market_data_service")
+        normal_health = describe_stream_health(service, "NORMAL")
+        otc_health = describe_stream_health(service, "OTC")
+
         message = f"""
 📊 MARKET OVERVIEW
 
@@ -843,6 +872,7 @@ Normal markets
 
 Asset: {NORMAL_SYMBOL}
 Status: {normal_status}
+{normal_health}
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -851,6 +881,7 @@ OTC markets
 Asset: {OTC_DISPLAY_SYMBOL}
 Provider symbol: {OTC_PROVIDER_SYMBOL}
 Status: {otc_status}
+{otc_health}
 
 ━━━━━━━━━━━━━━━━━━
 
@@ -959,6 +990,10 @@ def create_market_stream(
         stream=live_stream,
         market=market,
         timeframe=DEFAULT_TIMEFRAME,
+        max_reconnect_attempts=None,
+        retry_initial_delay=1.0,
+        retry_max_delay=60.0,
+        reconnect_on_clean_close=True,
     )
 
     persistent_stream = PersistentStream(
@@ -1047,6 +1082,7 @@ async def post_init(application: Application):
 
         market_data_service = MarketDataService(
             persistent_streams=persistent_streams,
+            restart_failed_streams=True,
         )
 
         application.bot_data[

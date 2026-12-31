@@ -65,7 +65,7 @@ class SdkClient:
 
     async def auth(self, _):
         await self.handlers["success_auth"]({})
-        for offset in (1, 20, 61):
+        for offset in (-30, 1, 20, 61):
             await self.handlers["update_close_value"]([
                 UpdateCloseValueItem.model_validate({
                     "asset": self.asset,

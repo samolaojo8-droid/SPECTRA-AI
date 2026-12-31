@@ -7,9 +7,14 @@ import logging
 import math
 
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
 from typing import Any, Optional
 
-from data.live_stream import LiveMarketStream, LiveStreamError
+from data.live_stream import (
+    LiveMarketStream,
+    LiveStreamConfigError,
+    LiveStreamError,
+)
 from data.market_data import MarketDataClient
 
 
@@ -30,7 +35,7 @@ class StreamCoordinator:
         stream: Optional[LiveMarketStream] = None,
         market: str = "NORMAL",
         timeframe: str = "1m",
-        max_reconnect_attempts: int = 0,
+        max_reconnect_attempts: Optional[int] = 0,
         retry_initial_delay: float = 1.0,
         retry_max_delay: float = 30.0,
         reconnect_on_clean_close: bool = False,
@@ -41,8 +46,13 @@ class StreamCoordinator:
             raise ValueError("Market must be NORMAL or OTC.")
         if self.timeframe not in MarketDataClient.TIMEFRAMES:
             raise ValueError(f"Unsupported timeframe: {self.timeframe}")
-        if isinstance(max_reconnect_attempts, bool) or not isinstance(max_reconnect_attempts, int) or max_reconnect_attempts < 0:
-            raise ValueError("max_reconnect_attempts must be a non-negative integer.")
+        # None means keep reconnecting; the delay is still capped.
+        if max_reconnect_attempts is not None and (
+            isinstance(max_reconnect_attempts, bool)
+            or not isinstance(max_reconnect_attempts, int)
+            or max_reconnect_attempts < 0
+        ):
+            raise ValueError("max_reconnect_attempts must be a non-negative integer or None.")
         for name, value in (("retry_initial_delay", retry_initial_delay), ("retry_max_delay", retry_max_delay)):
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be a finite non-negative number.")
@@ -65,6 +75,30 @@ class StreamCoordinator:
         self.connection_failures = 0
         self.symbols = []
         self.running = False
+        self.state = "stopped"
+        self.last_error = None
+        self.last_error_at = None
+
+    def health(self) -> str:
+        """healthy, connecting, reconnecting, stopped or failed."""
+        if not self.running:
+            return "failed" if self.state == "failed" else "stopped"
+        if self.state == "reconnecting":
+            return "reconnecting"
+        connected = getattr(self.stream, "last_status", None) == "connected"
+        if connected and getattr(self.stream, "last_tick_at", None):
+            return "healthy"
+        return "connecting"
+
+    def _record_error(self, message: str) -> None:
+        self.last_error = message
+        self.last_error_at = datetime.now(timezone.utc).isoformat()
+
+    def _can_retry(self, retry_count: int) -> bool:
+        return (
+            self.max_reconnect_attempts is None
+            or retry_count < self.max_reconnect_attempts
+        )
 
     def process_event(self, event: dict[str, Any]) -> Optional[dict[str, Any]]:
         self.received_events += 1
@@ -109,13 +143,16 @@ class StreamCoordinator:
         return candle
 
     def _get_retry_delay(self, retry_number: int) -> float:
-        return min(self.retry_initial_delay * (2 ** (retry_number - 1)), self.retry_max_delay)
+        # The exponent is bounded so unlimited retries cannot overflow a float.
+        exponent = min(retry_number - 1, 30)
+        return min(self.retry_initial_delay * (2 ** exponent), self.retry_max_delay)
 
     async def _wait_before_reconnect(self, retry_number: int) -> None:
         delay = self._get_retry_delay(retry_number)
         logger.warning(
             "Reconnecting to %s stream in %.2f seconds (retry %s/%s).",
-            self.market, delay, retry_number, self.max_reconnect_attempts,
+            self.market, delay, retry_number,
+            "unlimited" if self.max_reconnect_attempts is None else self.max_reconnect_attempts,
         )
         await asyncio.sleep(delay)
 
@@ -142,44 +179,73 @@ class StreamCoordinator:
         self.symbols = normalized
         self.running = True
         retry_count = 0
+        self.state = "connecting"
         try:
             while True:
                 self.connection_attempts += 1
+                events = None
                 try:
-                    async for event in self.stream.connect(
+                    events = self.stream.connect(
                         symbols=normalized, market=self.market, params=stream_params
-                    ):
+                    )
+                    async for event in events:
                         try:
                             candle = self.process_event(event)
                         except CandleRejectedError:
                             # Already counted and logged; keep the stream open.
                             continue
                         if candle is not None:
+                            # With unlimited retries, a working connection
+                            # restarts the backoff. A fixed limit stays a total.
+                            if self.max_reconnect_attempts is None:
+                                retry_count = 0
                             yield candle
                 except asyncio.CancelledError:
                     raise
-                except LiveStreamError:
+                except LiveStreamConfigError as exc:
                     self.connection_failures += 1
+                    self._record_error(str(exc))
+                    self.state = "failed"
+                    raise
+                except LiveStreamError as exc:
+                    self.connection_failures += 1
+                    self._record_error(str(exc))
                     logger.exception("Live market stream failed.")
-                    if retry_count >= self.max_reconnect_attempts:
+                    if not self._can_retry(retry_count):
+                        self.state = "failed"
                         raise
                     retry_count += 1
                     self.reconnections += 1
+                    self.state = "reconnecting"
                     await self._wait_before_reconnect(retry_count)
+                    self.state = "connecting"
                     continue
-                except StreamCoordinatorError:
+                except StreamCoordinatorError as exc:
+                    self._record_error(str(exc))
+                    self.state = "failed"
                     raise
                 except Exception as exc:
+                    self._record_error(f"Unexpected failure ({type(exc).__name__}).")
+                    self.state = "failed"
                     logger.exception("Unexpected coordinator failure.")
                     raise StreamCoordinatorError("Unexpected stream coordination failure.") from exc
+                finally:
+                    # Close the provider connection now, not at garbage collection.
+                    close = getattr(events, "aclose", None)
+                    if close is not None:
+                        await close()
 
-                if not self.reconnect_on_clean_close or retry_count >= self.max_reconnect_attempts:
+                if not self.reconnect_on_clean_close or not self._can_retry(retry_count):
                     break
                 retry_count += 1
                 self.reconnections += 1
+                self.state = "reconnecting"
                 await self._wait_before_reconnect(retry_count)
+                self.state = "connecting"
         finally:
             self.running = False
+            if self.state != "failed":
+                self.state = "stopped"
 
     def get_status(self) -> dict[str, Any]:
         return {
@@ -187,6 +253,12 @@ class StreamCoordinator:
             "market": self.market,
             "timeframe": self.timeframe,
             "running": self.running,
+            "health": self.health(),
+            "last_error": self.last_error,
+            "last_error_at": self.last_error_at,
+            "last_tick_at": getattr(self.stream, "last_tick_at", None),
+            "rejected_ticks": getattr(self.stream, "rejected_ticks", 0),
+            "partial_candles_discarded": getattr(self.stream, "partial_candles_discarded", 0),
             "symbols": list(self.symbols),
             "received_events": self.received_events,
             "received_candles": self.received_candles,
@@ -214,3 +286,6 @@ class StreamCoordinator:
         self.reconnections = 0
         self.connection_failures = 0
         self.symbols = []
+        self.state = "stopped"
+        self.last_error = None
+        self.last_error_at = None

@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from data.live_stream import LiveStreamConfigError
 from data.persistent_stream import (
     PersistentStream,
     PersistentStreamError,
@@ -31,7 +32,18 @@ class MarketDataService:
         self,
         persistent_stream: Optional[PersistentStream] = None,
         persistent_streams: Optional[list] = None,
+        restart_failed_streams: bool = False,
+        restart_initial_delay: float = 1.0,
+        restart_max_delay: float = 60.0,
     ):
+
+        self.restart_failed_streams = restart_failed_streams
+        self.restart_initial_delay = restart_initial_delay
+        self.restart_max_delay = restart_max_delay
+        self._stopping = False
+        # Keyed by stream index: "restarting" or "failed".
+        self._stream_states = {}
+        self.stream_restarts = 0
 
         streams = []
 
@@ -110,6 +122,9 @@ class MarketDataService:
 
         self.candles_processed = 0
         self.stream_errors = {}
+        self._stopping = False
+        self._stream_states = {}
+        self.stream_restarts = 0
 
         self.task = asyncio.create_task(
             self._run(),
@@ -160,57 +175,103 @@ class MarketDataService:
 
                 market = "UNKNOWN"
 
-        try:
+        index = self.persistent_streams.index(stream)
+        failures = 0
 
-            async for candle in stream.run():
+        while True:
 
-                self.last_candle = {
-                    "symbol": candle.get("symbol"),
-                    "market": candle.get("market"),
-                    "timeframe": candle.get("timeframe"),
-                    "time": candle.get("time"),
-                    "close": candle.get("close"),
-                }
+            self._stream_states.pop(index, None)
 
-                self.candles_processed += 1
+            try:
+
+                async for candle in stream.run():
+
+                    failures = 0
+
+                    self.last_candle = {
+                        "symbol": candle.get("symbol"),
+                        "market": candle.get("market"),
+                        "timeframe": candle.get("timeframe"),
+                        "time": candle.get("time"),
+                        "close": candle.get("close"),
+                    }
+
+                    self.candles_processed += 1
+
+                    logger.info(
+                        "Market candle processed: %s %s %s",
+                        candle.get("symbol"),
+                        candle.get("market"),
+                        candle.get("timeframe"),
+                    )
+
+                error = None
+
+            except asyncio.CancelledError:
 
                 logger.info(
-                    "Market candle processed: %s %s %s",
-                    candle.get("symbol"),
-                    candle.get("market"),
-                    candle.get("timeframe"),
+                    "%s market stream cancellation requested.",
+                    market,
                 )
 
-        except asyncio.CancelledError:
+                raise
 
-            logger.info(
-                "%s market stream cancellation requested.",
-                market,
+            except PersistentStreamError as exc:
+
+                error = exc
+
+                self.stream_errors[market] = str(exc)
+
+                self.last_error = str(exc)
+
+                logger.exception(
+                    "%s persistent market stream failed.",
+                    market,
+                )
+
+            except Exception as exc:
+
+                error = exc
+
+                self.stream_errors[market] = str(exc)
+
+                self.last_error = str(exc)
+
+                logger.exception(
+                    "Unexpected %s market stream failure.",
+                    market,
+                )
+
+            if self._stopping or not self.restart_failed_streams:
+                return
+
+            if isinstance(getattr(error, "__cause__", None), LiveStreamConfigError):
+
+                self._stream_states[index] = "failed"
+
+                logger.error(
+                    "%s market stream will not restart: fix its configuration.",
+                    market,
+                )
+
+                return
+
+            failures += 1
+            self.stream_restarts += 1
+            self._stream_states[index] = "restarting"
+
+            delay = min(
+                self.restart_initial_delay * (2 ** min(failures - 1, 30)),
+                self.restart_max_delay,
             )
 
-            raise
-
-        except PersistentStreamError as exc:
-
-            self.stream_errors[market] = str(exc)
-
-            self.last_error = str(exc)
-
-            logger.exception(
-                "%s persistent market stream failed.",
+            logger.warning(
+                "Restarting %s market stream in %.2f seconds.",
                 market,
+                delay,
             )
 
-        except Exception as exc:
-
-            self.stream_errors[market] = str(exc)
-
-            self.last_error = str(exc)
-
-            logger.exception(
-                "Unexpected %s market stream failure.",
-                market,
-            )
+            await asyncio.sleep(delay)
 
     # ========================================================
     # MAIN SERVICE TASK
@@ -263,6 +324,8 @@ class MarketDataService:
 
     async def stop(self) -> Dict[str, Any]:
 
+        self._stopping = True
+
         if self.task is not None and not self.task.done():
 
             self.task.cancel()
@@ -305,14 +368,35 @@ class MarketDataService:
 
     def get_status(self) -> Dict[str, Any]:
 
-        stream_statuses = [
-            stream.get_status()
-            for stream in self.persistent_streams
-        ]
+        stream_statuses = []
+
+        for index, stream in enumerate(self.persistent_streams):
+
+            status = dict(stream.get_status())
+
+            # Persistence failures are only known here, not to the stream.
+            error = self.stream_errors.get(status.get("market"))
+
+            if error and not status.get("last_error"):
+                status["last_error"] = error
+
+            if self.running and index in self._stream_states:
+                status["health"] = self._stream_states[index]
+
+            elif not self.running:
+                if status.get("health") != "failed":
+                    status["health"] = "stopped"
+
+            stream_statuses.append(status)
 
         return {
             "service": "SPECTRA-MARKET-DATA",
             "running": self.running,
+            "healthy": self.running and all(
+                status.get("health") == "healthy"
+                for status in stream_statuses
+            ),
+            "stream_restarts": self.stream_restarts,
             "started_at": self.started_at,
             "stopped_at": self.stopped_at,
             "candles_processed": self.candles_processed,
