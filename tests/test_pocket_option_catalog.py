@@ -1,0 +1,62 @@
+import pytest
+
+from data.pocket_option_catalog import (
+    CatalogError,
+    PocketOptionCatalog,
+    filter_catalog,
+    payout_matches,
+)
+
+
+def sample_catalog():
+    return {
+        "assets": [
+            {"symbol": "EURUSD", "market": "NORMAL", "is_active": True,
+             "payout_percent": 92, "payout_verified": True},
+            {"symbol": "GBPUSD", "market": "NORMAL", "is_active": True,
+             "payout_percent": 85, "payout_verified": True},
+            {"symbol": "EURUSD_otc", "market": "OTC", "is_active": True,
+             "payout_percent": 92, "payout_verified": True},
+            {"symbol": "USDJPY", "market": "NORMAL", "is_active": True,
+             "payout_percent": None, "payout_verified": False},
+            {"symbol": "AUDUSD", "market": "NORMAL", "is_active": False,
+             "payout_percent": 95, "payout_verified": True},
+        ]
+    }
+
+
+def test_filter_catalog_uses_market_and_payout_range():
+    rows = filter_catalog(sample_catalog(), "NORMAL", 90, 95)
+    assert [row["symbol"] for row in rows] == ["EURUSD"]
+
+
+def test_filter_catalog_keeps_otc_and_normal_symbols_separate():
+    rows = filter_catalog(sample_catalog(), "OTC", 90, 95)
+    assert [row["symbol"] for row in rows] == ["EURUSD_otc"]
+
+
+def test_assets_without_verified_payout_are_never_listed():
+    rows = filter_catalog(sample_catalog(), "NORMAL", 0, 100)
+    assert "USDJPY" not in [row["symbol"] for row in rows]
+
+
+def test_inactive_assets_are_never_listed():
+    rows = filter_catalog(sample_catalog(), "NORMAL", 0, 100)
+    assert "AUDUSD" not in [row["symbol"] for row in rows]
+
+
+@pytest.mark.parametrize("value", [None, -1, 101, True, 92.5, "92"])
+def test_payout_matches_rejects_invalid_values(value):
+    assert payout_matches(value, 90, 95) is False
+
+
+def test_invalid_range_rejected():
+    with pytest.raises(ValueError):
+        payout_matches(92, 95, 90)
+
+
+def test_catalog_requires_demo_flag():
+    client = PocketOptionCatalog(session="test-session", is_demo="0")
+    with pytest.raises(CatalogError, match="DEMO-only"):
+        import asyncio
+        asyncio.run(client.fetch())
