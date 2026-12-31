@@ -56,7 +56,7 @@ def test_invalid_range_rejected():
 
 
 def test_catalog_requires_demo_flag():
-    client = PocketOptionCatalog(session="test-session", is_demo="0")
+    client = PocketOptionCatalog(session="test-session", uid="123456", is_demo="0")
     with pytest.raises(CatalogError, match="DEMO-only"):
         import asyncio
         asyncio.run(client.fetch())
