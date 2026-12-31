@@ -5,6 +5,7 @@ import pandas as pd
 from data.market_data import MarketDataClient, MarketDataError
 from engine.indicators import IndicatorEngine
 from engine.strategy import StrategyEngine
+from engine.seven_component_strategy import SevenComponentStrategyEngine
 
 
 logger = logging.getLogger("SPECTRA.PIPELINE")
@@ -36,6 +37,7 @@ class AnalysisPipeline:
         market="OTC",
         timeframe="1m",
         limit=300,
+        include_research=False,
     ):
 
         try:
@@ -88,6 +90,14 @@ class AnalysisPipeline:
                 indicator_result,
             )
 
+            research_result = None
+            if include_research:
+                extended_indicators = self.indicators.analyze_extended(dataframe)
+                research_result = SevenComponentStrategyEngine.analyze(
+                    dataframe,
+                    extended_indicators,
+                )
+
             # STEP 7: Determine signal readiness
             qualified = (
                 strategy_result.get("qualified", False)
@@ -119,6 +129,8 @@ class AnalysisPipeline:
                 "indicators": indicator_result,
 
                 "strategy": strategy_result,
+
+                **({"seven_component_research": research_result} if include_research else {}),
 
                 "candles_analyzed": len(candles),
 
