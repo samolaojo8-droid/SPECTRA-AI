@@ -352,8 +352,10 @@ def test_quick_scan_delivers_multiple_candidates_sequentially_with_fresh_analysi
     messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
     signal_messages = [message for message in messages if "FRESH SIGNAL" in message]
     assert len(signal_messages) == 2
-    assert "CALL / BUY" in signal_messages[0]\n    assert "Pocket Option live price: 1.10125" in signal_messages[0]
-    assert "PUT / SELL" in signal_messages[1]\n    assert "Pocket Option live price: 1.10125" in signal_messages[1]
+    assert "CALL / BUY" in signal_messages[0]
+    assert "Pocket Option live price: 1.10125" in signal_messages[0]
+    assert "PUT / SELL" in signal_messages[1]
+    assert "Pocket Option live price: 1.10125" in signal_messages[1]
     assert "QUICK SCAN QUEUE FINISHED" in messages[-1]
 
     # Each issued signal must reference a one-minute entry-to-expiry interval.
