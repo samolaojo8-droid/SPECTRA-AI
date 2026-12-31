@@ -122,3 +122,31 @@ def test_payout_reference_is_not_misrepresented_as_actual_payout():
 def test_invalid_engine_configuration_is_rejected(kwargs):
     with pytest.raises(ValueError):
         ForwardValidationEngine(**kwargs)
+
+
+
+def test_seven_component_candidate_is_reported_separately_and_never_adopted():
+    rows = records(40)
+    report = ForwardValidationEngine(
+        minimum_decisive=10,
+        full_validation_minimum=100,
+        expiry_seconds=60,
+    ).generate(
+        rows,
+        symbol="EURUSD",
+        market="NORMAL",
+        timeframe="1m",
+        dataset_sha256="candidate-hash",
+        forward_start_time=1_800_000_000,
+        forward_end_time=1_800_000_000 + 10_000,
+        warmup_candles=120,
+        forward_candles=41,
+        candidate_records=rows[:15],
+    )
+    candidate = report["seven_component_candidate"]
+    assert candidate["research_only"] is True
+    assert candidate["production_enabled"] is False
+    assert candidate["adoption"] == "NOT_APPROVED"
+    assert candidate["statistics"]["records"] == 15
+    assert candidate["minimum_sample_met"] is True
+    assert candidate["full_validation_sample_met"] is False
