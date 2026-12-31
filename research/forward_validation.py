@@ -124,6 +124,7 @@ class ForwardValidationEngine:
         forward_end_time: int,
         warmup_candles: int,
         forward_candles: int,
+        candidate_records: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         future_records = [
             row for row in records
@@ -137,6 +138,32 @@ class ForwardValidationEngine:
         ]
         baseline = _stats(non_overlapping)
         matched_baseline = _stats(diagnostic_rows)
+
+        candidate_future = [
+            dict(row) for row in (candidate_records or [])
+            if row.get("signal_time") is not None
+            and forward_start_time <= int(row["signal_time"]) <= forward_end_time
+        ]
+        candidate_non_overlapping, candidate_overlap_excluded = _eligible(
+            candidate_future, self.expiry_seconds
+        )
+        seven_component_stats = _stats(candidate_non_overlapping)
+        candidate_sample_met = seven_component_stats["decisive"] >= self.minimum_decisive
+        candidate_full_sample_met = (
+            seven_component_stats["decisive"] >= self.full_validation_minimum
+        )
+        candidate_delta = (
+            round(
+                seven_component_stats["win_rate_percent"] - baseline["win_rate_percent"],
+                2,
+            )
+            if (
+                candidate_sample_met
+                and baseline["win_rate_percent"] is not None
+                and seven_component_stats["win_rate_percent"] is not None
+            )
+            else None
+        )
         experiments = []
 
         for name, description, rule in _rules():
@@ -204,6 +231,18 @@ class ForwardValidationEngine:
             },
             "baseline": baseline,
             "matched_baseline_for_filter_comparisons": matched_baseline,
+            "seven_component_candidate": {
+                "strategy": "EMA20 + EMA50 + RSI14 + confirmed Williams Fractals + ADX14 + MACD(12,26,9) + Bollinger Bands(20,2)",
+                "statistics": seven_component_stats,
+                "win_rate_delta_vs_four_component_baseline_percentage_points": candidate_delta,
+                "overlapping_or_duplicate_signals_excluded": candidate_overlap_excluded,
+                "minimum_sample_met": candidate_sample_met,
+                "full_validation_sample_met": candidate_full_sample_met,
+                "status": "PRELIMINARY_FORWARD_RESULT" if candidate_sample_met else "INSUFFICIENT_DECISIVE_SAMPLE",
+                "research_only": True,
+                "production_enabled": False,
+                "adoption": "NOT_APPROVED",
+            },
             "payout_reference_only": {
                 "actual_payout_used": None,
                 "note": "No verified payout feed was available to this run. These are break-even reference rates, not measured returns.",
