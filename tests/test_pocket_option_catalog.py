@@ -11,15 +11,15 @@ from data.pocket_option_catalog import (
 def sample_catalog():
     return {
         "assets": [
-            {"symbol": "EURUSD", "market": "NORMAL", "is_active": True,
+            {"symbol": "EURUSD", "market": "NORMAL", "is_active": True, "sdk_supported": True,
              "payout_percent": 92, "payout_verified": True},
-            {"symbol": "GBPUSD", "market": "NORMAL", "is_active": True,
+            {"symbol": "GBPUSD", "market": "NORMAL", "is_active": True, "sdk_supported": True,
              "payout_percent": 85, "payout_verified": True},
-            {"symbol": "EURUSD_otc", "market": "OTC", "is_active": True,
+            {"symbol": "EURUSD_otc", "market": "OTC", "is_active": True, "sdk_supported": True,
              "payout_percent": 92, "payout_verified": True},
-            {"symbol": "USDJPY", "market": "NORMAL", "is_active": True,
+            {"symbol": "USDJPY", "market": "NORMAL", "is_active": True, "sdk_supported": True,
              "payout_percent": None, "payout_verified": False},
-            {"symbol": "AUDUSD", "market": "NORMAL", "is_active": False,
+            {"symbol": "AUDUSD", "market": "NORMAL", "is_active": False, "sdk_supported": True,
              "payout_percent": 95, "payout_verified": True},
         ]
     }
@@ -60,3 +60,14 @@ def test_catalog_requires_demo_flag():
     with pytest.raises(CatalogError, match="DEMO-only"):
         import asyncio
         asyncio.run(client.fetch())
+
+
+
+def test_unsupported_sdk_assets_are_never_offered():
+    catalog = sample_catalog()
+    catalog["assets"].append({
+        "symbol": "EURJPY", "market": "NORMAL", "is_active": True,
+        "sdk_supported": False, "payout_percent": 95, "payout_verified": True,
+    })
+    rows = filter_catalog(catalog, "NORMAL", 90, 100)
+    assert "EURJPY" not in [row["symbol"] for row in rows]
