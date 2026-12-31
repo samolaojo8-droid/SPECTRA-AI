@@ -42,7 +42,7 @@ class PocketOptionCatalog:
             from pocket_option import PocketOptionClient
             from pocket_option.constants import Regions
             from pocket_option.contrib.default_init import default_init
-            from pocket_option.models import AuthorizationData
+            from pocket_option.models import Asset, AuthorizationData
         except ImportError as exc:
             raise CatalogError("The configured pocket-option SDK is not installed.") from exc
 
@@ -96,11 +96,17 @@ class PocketOptionCatalog:
                 if not 0 <= payout <= 100 or symbol in seen:
                     continue
                 seen.add(symbol)
+                try:
+                    getattr(Asset, symbol)
+                    sdk_supported = True
+                except AttributeError:
+                    sdk_supported = False
                 rows.append({
                     "symbol": symbol,
                     "name": str(item.label or symbol),
                     "market": "OTC" if is_otc else "NORMAL",
                     "is_active": active,
+                    "sdk_supported": sdk_supported,
                     "payout_percent": payout,
                     "payout_verified": True,
                     "payout_source": "Pocket Option updateAssets metadata",
@@ -122,6 +128,7 @@ class PocketOptionCatalog:
                 "otc_assets": sum(row["market"] == "OTC" for row in rows),
                 "assets_with_verified_payout": sum(row["payout_verified"] for row in rows),
                 "active_assets": sum(row["is_active"] for row in rows),
+                "sdk_supported_assets": sum(row["sdk_supported"] for row in rows),
             },
             "research_only": True,
             "trading_enabled": False,
@@ -153,6 +160,7 @@ def filter_catalog(catalog: dict, market: str, minimum: int, maximum: int) -> li
         if isinstance(asset, dict)
         and asset.get("market") == market
         and asset.get("is_active") is True
+        and asset.get("sdk_supported") is True
         and asset.get("payout_verified") is True
         and payout_matches(asset.get("payout_percent"), minimum, maximum)
     ]
