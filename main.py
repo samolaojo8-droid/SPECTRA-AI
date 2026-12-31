@@ -555,7 +555,7 @@ async def button_handler(
                 )
                 reference_price = (fresh.get("indicators") or {}).get("price")
                 await query.message.reply_text(
-                    "🟢 SPECTRA — FRESH PRICE-SYNCED SIGNAL\\n\\n"
+                    "🟢 SPECTRA — FRESH SIGNAL (PRICE-SYNCED)\\n\\n"
                     f"Pair: {candidate['symbol']}\\n"
                     f"Market: {candidate['market']}\\n"
                     f"Direction: {direction}\\n"
