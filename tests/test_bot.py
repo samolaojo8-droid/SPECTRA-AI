@@ -21,7 +21,7 @@ def make_update():
 
 
 def make_context():
-    return SimpleNamespace()
+    return SimpleNamespace(user_data={})
 
 
 def make_callback_update(callback_data):
@@ -100,8 +100,11 @@ def test_analyze_button():
         update.callback_query.message.reply_text.await_args.args[0]
     )
 
-    assert "MARKET ANALYSIS" in message
-    assert "reliable market data" in message
+    assert "SELECT MARKET" in message
+    keyboard = update.callback_query.message.reply_text.await_args.kwargs["reply_markup"]
+    callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
+    assert "market|NORMAL" in callbacks
+    assert "market|OTC" in callbacks
 
 
 def test_market_button():
