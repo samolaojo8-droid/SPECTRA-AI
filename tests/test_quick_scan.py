@@ -176,3 +176,38 @@ def test_quick_scan_keeps_a_separate_quota_for_normal_and_otc():
     assert sum(market == "OTC" for _, market in calls) == 2
     assert result["assets_available"] == 15
     assert result["assets_scanned"] == 4
+
+
+def test_quick_scan_reports_catalogue_and_analysis_rejection_reasons():
+    catalog = {
+        "assets": [
+            asset("EURUSD", "NORMAL", 90),
+            {**asset("GBPUSD", "NORMAL", 90), "is_active": False},
+            {**asset("USDJPY", "NORMAL", 90), "sdk_supported": False},
+            {**asset("AUDUSD", "NORMAL", 60)},
+            asset("EURUSD_otc", "OTC", 92),
+        ]
+    }
+
+    async def analyse(symbol, market):
+        if symbol == "EURUSD":
+            result = qualified_result()
+            result["signal"] = "WAIT"
+            return result
+        raise RuntimeError("feed unavailable")
+
+    result = run(run_quick_scan(catalog, analyse, minimum_payout=80))
+
+    normal = result["market_stats"]["NORMAL"]
+    otc = result["market_stats"]["OTC"]
+    assert normal["catalogue"] == 4
+    assert normal["active"] == 3
+    assert normal["supported"] == 3
+    assert normal["eligible"] == 1
+    assert normal["scanned"] == 1
+    assert normal["strategy_rejections"] == 1
+    assert normal["rejected_inactive"] == 1
+    assert normal["rejected_unsupported"] == 1
+    assert normal["rejected_payout_below_minimum"] == 1
+    assert otc["catalogue"] == 1
+    assert otc["analysis_errors"] == 1
