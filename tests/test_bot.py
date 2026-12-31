@@ -387,7 +387,7 @@ def test_quick_scan_skips_candidate_when_fresh_confluence_is_lost():
         None, candidates, snapshots, [_fresh_wait_result(), _fresh_qualified_result("SELL")]
     )
 
-    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep:
+    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep, patches[4] as quote:
         run_async(main.button_handler(update, context))
 
     assert analysis.await_count == 2
@@ -416,7 +416,7 @@ def test_quick_scan_skips_candidate_when_payout_disappears_after_reanalysis():
         None, candidates, snapshots, [_fresh_qualified_result("BUY"), _fresh_qualified_result("SELL")]
     )
 
-    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep:
+    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep, patches[4] as quote:
         run_async(main.button_handler(update, context))
 
     assert catalog_client.fetch.await_count == 5
