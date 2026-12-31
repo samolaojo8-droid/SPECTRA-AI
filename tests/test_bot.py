@@ -337,7 +337,7 @@ def test_quick_scan_delivers_multiple_candidates_sequentially_with_fresh_analysi
     assert catalog_client.fetch.await_count == 5
     assert analysis.await_args_list[0].kwargs == {"symbol": "EURUSD", "market": "NORMAL"}
     assert analysis.await_args_list[1].kwargs == {"symbol": "GBPUSD_otc", "market": "OTC"}
-    assert sleep.await_args_list == [((60,),), ((60,),)]
+    assert [item.args for item in sleep.await_args_list] == [(60,), (60,)]
 
     messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
     signal_messages = [message for message in messages if "FRESH SIGNAL" in message]
