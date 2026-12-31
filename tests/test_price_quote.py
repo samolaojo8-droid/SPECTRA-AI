@@ -38,15 +38,15 @@ class FakeClient:
         self.updates = updates or []
         self.subscribed = []
         self.auth_payload = None
-        self.shutdown_called = False
+        self.disconnect_called = False
 
     async def connect(self, region):
         await self.on.connect.callback()
         await self.on.success_auth.callback({})
         await self.on.update_close_value.callback(self.updates)
 
-    async def shutdown(self):
-        self.shutdown_called = True
+    async def disconnect(self):
+        self.disconnect_called = True
 
 
 def run(coro):
@@ -81,7 +81,7 @@ def test_latest_price_is_from_exact_normal_asset_and_fresh_tick():
         assert quote["account_mode"] == "DEMO"
         assert fake.subscribed == ["EURUSD"]
         assert fake.auth_payload.is_demo == 1
-        assert fake.shutdown_called
+        assert fake.disconnect_called
     run(scenario())
 
 
@@ -104,7 +104,7 @@ def test_stale_price_is_rejected():
         ])
         with pytest.raises(PriceQuoteError, match="stale"):
             await make_quote(fake).get_latest("EURUSD", "NORMAL")
-        assert fake.shutdown_called
+        assert fake.disconnect_called
     run(scenario())
 
 
@@ -115,7 +115,7 @@ def test_missing_matching_price_times_out():
         ])
         with pytest.raises(PriceQuoteError, match="Timed out"):
             await make_quote(fake).get_latest("EURUSD", "NORMAL")
-        assert fake.shutdown_called
+        assert fake.disconnect_called
     run(scenario())
 
 
