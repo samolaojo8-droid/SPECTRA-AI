@@ -54,6 +54,7 @@ def test_main_menu_contains_all_buttons():
     ]
 
     assert "analyze" in callback_data
+    assert "quick_scan" in callback_data
     assert "market" in callback_data
     assert "history" in callback_data
     assert "settings" in callback_data
@@ -196,3 +197,36 @@ def test_post_init_logs_bot_information():
     application.bot.get_me.assert_awaited_once()
 
     assert "market_data_service" in application.bot_data
+
+
+def test_quick_scan_button_reports_no_qualified_setup(monkeypatch):
+    from datetime import datetime, timezone
+    from unittest.mock import patch
+
+    catalog = {
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "assets": [],
+    }
+    catalog_client = MagicMock()
+    catalog_client.fetch = AsyncMock(return_value=catalog)
+
+    update = make_callback_update("quick_scan")
+    context = make_context()
+
+    with patch("main.PocketOptionCatalog", return_value=catalog_client), patch(
+        "main.run_quick_scan",
+        new_callable=AsyncMock,
+    ) as scan:
+        scan.return_value = {
+            "assets_scanned": 0,
+            "qualified": [],
+            "qualified_count": 0,
+        }
+        run_async(main.button_handler(update, context))
+
+    update.callback_query.answer.assert_awaited_once()
+    assert update.callback_query.message.edit_text.await_count == 2
+    catalog_client.fetch.assert_awaited_once()
+    final_message = update.callback_query.message.edit_text.await_args.args[0]
+    assert "No supported, active assets" in final_message
+    assert "No signal generated" in final_message
