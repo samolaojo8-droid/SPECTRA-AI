@@ -1,10 +1,11 @@
 """Read-only Pocket Option DEMO asset catalogue and payout discovery.
 
-This module uses BinaryOptionsToolsV2's documented active_assets()/payouts()
-methods. It never imports or calls order-execution methods.
+Uses the repository's existing pocket-option SDK and the updateAssets event.
+Payout is read from the broker asset metadata snapshot; no order API is used.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timezone
 from typing import Any
@@ -15,80 +16,101 @@ class CatalogError(RuntimeError):
 
 
 class PocketOptionCatalog:
-    def __init__(self, session: str | None = None, is_demo: str | None = None):
+    def __init__(
+        self,
+        session: str | None = None,
+        uid: str | None = None,
+        is_demo: str | None = None,
+        timeout: float = 45.0,
+    ):
         self.session = (session if session is not None else os.getenv("PO_SESSION", "")).strip()
+        self.uid = (uid if uid is not None else os.getenv("PO_UID", "")).strip()
         self.demo_flag = (is_demo if is_demo is not None else os.getenv("PO_IS_DEMO", "")).strip()
+        self.timeout = timeout
 
     async def fetch(self) -> dict[str, Any]:
         if not self.session:
             raise CatalogError("PO_SESSION is not configured.")
+        if not self.uid.isdigit():
+            raise CatalogError("PO_UID is missing or invalid.")
         if self.demo_flag != "1":
             raise CatalogError("Catalogue access is DEMO-only; PO_IS_DEMO must equal 1.")
+        if self.timeout <= 0:
+            raise CatalogError("Catalogue timeout must be positive.")
 
         try:
-            from BinaryOptionsToolsV2 import PocketOptionAsync
+            from pocket_option import PocketOptionClient
+            from pocket_option.constants import Regions
+            from pocket_option.contrib.default_init import default_init
+            from pocket_option.models import AuthorizationData
         except ImportError as exc:
-            raise CatalogError("BinaryOptionsToolsV2 is not installed.") from exc
+            raise CatalogError("The configured pocket-option SDK is not installed.") from exc
+
+        client = PocketOptionClient(reconnection=False)
+        assets_event = asyncio.Event()
+
+        async def on_assets_update(_items):
+            assets_event.set()
+
+        authorization = AuthorizationData.model_validate({
+            "session": self.session,
+            "isDemo": 1,
+            "uid": int(self.uid),
+            "platform": 2,
+            "isFastHistory": True,
+            "isOptimized": True,
+        })
 
         try:
-            async with PocketOptionAsync(self.session) as client:
-                await client.wait_for_assets(timeout=45.0)
-                # is_demo() is synchronous on PocketOptionAsync.
-                if client.is_demo() is not True:
-                    raise CatalogError("SDK session did not verify as DEMO; refusing catalogue access.")
-
-                active = await client.active_assets()
-                payouts = await client.payouts()
-        except CatalogError:
-            raise
+            # default_init installs the SDK's in-memory asset store and auth
+            # handlers. It does not execute trades.
+            default_init(client, authorization=authorization, sub_assets=[], sub_period=60)
+            client.on.assets_update(on_assets_update)
+            await client.connect(Regions.DEMO)
+            await client.wait_for_authorization(timeout=self.timeout)
+            await asyncio.wait_for(assets_event.wait(), timeout=self.timeout)
+            asset_items = await client.assets.get_assets()
         except Exception as exc:
             raise CatalogError(
-                f"Pocket Option DEMO catalogue request failed ({type(exc).__name__})."
+                f"Pocket Option DEMO asset metadata request failed ({type(exc).__name__})."
             ) from exc
-
-        if not isinstance(active, list) or not isinstance(payouts, dict):
-            raise CatalogError("Pocket Option returned an invalid asset or payout catalogue.")
+        finally:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
         retrieved_at = datetime.now(timezone.utc).isoformat()
         rows = []
         seen = set()
-
-        for item in active:
-            if not isinstance(item, dict):
-                continue
-            symbol = item.get("symbol")
-            if not isinstance(symbol, str) or not symbol.strip():
-                continue
-            symbol = symbol.strip()
-            if symbol in seen:
-                continue
-            seen.add(symbol)
-
-            is_otc = item.get("is_otc")
-            if not isinstance(is_otc, bool):
-                continue
-            market = "OTC" if is_otc else "NORMAL"
-            raw_payout = payouts.get(symbol)
-            if raw_payout is None:
-                raw_payout = item.get("payout")
+        for item in asset_items:
             try:
-                payout = int(raw_payout) if raw_payout is not None else None
-            except (TypeError, ValueError, OverflowError):
-                payout = None
-            if payout is not None and not 0 <= payout <= 100:
-                payout = None
+                symbol_value = item.asset
+                symbol = getattr(symbol_value, "value", str(symbol_value))
+                symbol = str(symbol).strip()
+                is_otc = item.is_otc
+                active = item.active
+                payout = int(item.payout)
+                if not symbol or not isinstance(is_otc, bool) or not isinstance(active, bool):
+                    continue
+                if not 0 <= payout <= 100 or symbol in seen:
+                    continue
+                seen.add(symbol)
+                rows.append({
+                    "symbol": symbol,
+                    "name": str(item.label or symbol),
+                    "market": "OTC" if is_otc else "NORMAL",
+                    "is_active": active,
+                    "payout_percent": payout,
+                    "payout_verified": True,
+                    "payout_source": "Pocket Option updateAssets metadata",
+                    "retrieved_at": retrieved_at,
+                    "source_scheduled_at": int(item.scheduled_at),
+                })
+            except (AttributeError, TypeError, ValueError, OverflowError):
+                continue
 
-            rows.append({
-                "symbol": symbol,
-                "name": str(item.get("name") or symbol),
-                "market": market,
-                "is_active": item.get("is_active") is not False,
-                "payout_percent": payout,
-                "payout_verified": payout is not None,
-                "retrieved_at": retrieved_at,
-            })
-
-        rows.sort(key=lambda row: (row["market"], -(row["payout_percent"] or -1), row["symbol"]))
+        rows.sort(key=lambda row: (row["market"], -row["payout_percent"], row["symbol"]))
         return {
             "provider": "Pocket Option",
             "account_mode": "DEMO",
@@ -99,6 +121,7 @@ class PocketOptionCatalog:
                 "normal_assets": sum(row["market"] == "NORMAL" for row in rows),
                 "otc_assets": sum(row["market"] == "OTC" for row in rows),
                 "assets_with_verified_payout": sum(row["payout_verified"] for row in rows),
+                "active_assets": sum(row["is_active"] for row in rows),
             },
             "research_only": True,
             "trading_enabled": False,
@@ -108,12 +131,10 @@ class PocketOptionCatalog:
 
 def payout_matches(payout: int | None, minimum: int, maximum: int) -> bool:
     """Fail closed: assets without a verified payout never match a range."""
-    if payout is None:
-        return False
-    if isinstance(payout, bool) or not isinstance(payout, int):
-        return False
     if not 0 <= minimum <= maximum <= 100:
         raise ValueError("Payout range must satisfy 0 <= minimum <= maximum <= 100.")
+    if isinstance(payout, bool) or not isinstance(payout, int):
+        return False
     return minimum <= payout <= maximum
 
 
