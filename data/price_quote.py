@@ -73,7 +73,7 @@ class PocketOptionPriceQuote:
         try:
             from pocket_option import PocketOptionClient
             from pocket_option.constants import Regions
-            from pocket_option.models import Asset, AuthorizationData
+            from pocket_option.models import Asset, AuthorizationData, ChangeAssetRequest
         except ImportError as exc:
             raise PriceQuoteError("The pocket-option SDK is not installed.") from exc
 
@@ -101,6 +101,9 @@ class PocketOptionPriceQuote:
 
         async def on_auth(_data):
             await client.emit.subscribe_to_asset(asset)
+            await client.emit.change_asset(
+                ChangeAssetRequest(asset=asset, period=60)
+            )
             authenticated.set()
 
         async def on_prices(items):
