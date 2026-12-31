@@ -17,8 +17,8 @@ REQUIRED_CHECKS = {
 
 
 def quick_scan_min_payout() -> int:
-    """Return the configured minimum payout (default 80%)."""
-    raw = os.getenv("QUICK_SCAN_MIN_PAYOUT", "80")
+    """Return the configured minimum payout (default 70%)."""
+    raw = os.getenv("QUICK_SCAN_MIN_PAYOUT", "70")
     try:
         value = int(raw)
     except (TypeError, ValueError) as exc:
@@ -32,7 +32,7 @@ async def run_quick_scan(
     catalog: dict[str, Any],
     analysis_runner: Callable[..., Awaitable[dict[str, Any]]],
     *,
-    minimum_payout: int = 80,
+    minimum_payout: int = 70,
     max_assets: int = 20,
     concurrency: int = 4,
 ) -> dict[str, Any]:
