@@ -133,3 +133,26 @@ def test_non_demo_credentials_are_rejected():
         with pytest.raises(PriceQuoteError, match="PO_IS_DEMO"):
             await quote.get_latest("EURUSD", "NORMAL")
     run(scenario())
+
+
+def test_latest_price_accepts_sdk_model_tick_and_enum_asset():
+    from enum import Enum
+
+    class AssetName(Enum):
+        EURUSD = "EURUSD"
+
+    class Tick:
+        asset = AssetName.EURUSD
+        timestamp = 1700000061
+        value = 1.1025
+
+    async def scenario():
+        fake = FakeClient([Tick()])
+        quote = await make_quote(fake).get_latest("EURUSD", "NORMAL")
+        assert quote["price"] == 1.1025
+        assert quote["provider_symbol"] == "EURUSD"
+        assert quote["market"] == "NORMAL"
+        assert quote["age_seconds"] == 1
+        assert fake.disconnect_called
+
+    run(scenario())
