@@ -98,8 +98,20 @@ class PocketOptionCatalog:
                 if not 0 <= payout <= 100 or symbol in seen:
                     continue
                 seen.add(symbol)
+                # Mirror MarketDataClient._provider_symbol exactly so the
+                # catalogue never offers a symbol its candle adapter rejects.
+                normalized_symbol = symbol.strip().upper()
+                if market_is_otc := is_otc:
+                    base_symbol = (
+                        normalized_symbol[:-4]
+                        if normalized_symbol.endswith("_OTC")
+                        else normalized_symbol
+                    )
+                    provider_symbol = f"{base_symbol}_otc"
+                else:
+                    provider_symbol = normalized_symbol
                 try:
-                    getattr(Asset, symbol)
+                    getattr(Asset, provider_symbol)
                     sdk_supported = True
                 except AttributeError:
                     sdk_supported = False
