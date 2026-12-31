@@ -309,6 +309,16 @@ def _prepare_quick_scan_test(monkeypatch, candidates, catalog_snapshots, fresh_r
         patch("main.run_quick_scan", new_callable=AsyncMock, return_value=_quick_scan_result(*candidates)),
         patch("main.run_analysis", new_callable=AsyncMock, side_effect=fresh_results),
         patch("main.asyncio.sleep", new_callable=AsyncMock),
+        patch(
+            "main.PocketOptionPriceQuote",
+            return_value=SimpleNamespace(
+                get_latest=AsyncMock(return_value={
+                    "price": 1.10125,
+                    "timestamp": __import__("time").time(),
+                    "age_seconds": 0.1,
+                })
+            ),
+        ),
     ]
     return update, context, processing_message, catalog_client, patches
 
@@ -331,7 +341,7 @@ def test_quick_scan_delivers_multiple_candidates_sequentially_with_fresh_analysi
         None, candidates, snapshots, [_fresh_qualified_result("BUY"), _fresh_qualified_result("SELL")]
     )
 
-    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep:
+    with patches[0], patches[1], patches[2] as analysis, patches[3] as sleep, patches[4] as quote:
         run_async(main.button_handler(update, context))
 
     assert catalog_client.fetch.await_count == 5
@@ -342,8 +352,8 @@ def test_quick_scan_delivers_multiple_candidates_sequentially_with_fresh_analysi
     messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
     signal_messages = [message for message in messages if "FRESH SIGNAL" in message]
     assert len(signal_messages) == 2
-    assert "CALL / BUY" in signal_messages[0]
-    assert "PUT / SELL" in signal_messages[1]
+    assert "CALL / BUY" in signal_messages[0]\n    assert "Pocket Option live price: 1.10125" in signal_messages[0]
+    assert "PUT / SELL" in signal_messages[1]\n    assert "Pocket Option live price: 1.10125" in signal_messages[1]
     assert "QUICK SCAN QUEUE FINISHED" in messages[-1]
 
     # Each issued signal must reference a one-minute entry-to-expiry interval.
