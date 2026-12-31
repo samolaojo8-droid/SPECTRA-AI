@@ -396,16 +396,16 @@ async def button_handler(
                 f"• {otc.get('qualified', 0)} qualified"
             )
             diagnostic_summary = (
-                "\\n\\nCATALOGUE DIAGNOSTICS\\n"
+                "\n\nCATALOGUE DIAGNOSTICS\n"
                 f"NORMAL: {normal.get('catalogue', 0)} listed | "
-                f"{normal.get('active', 0)} active | {normal.get('supported', 0)} SDK-supported\\n"
+                f"{normal.get('active', 0)} active | {normal.get('supported', 0)} SDK-supported\n"
                 f"  Rejected: inactive {normal.get('rejected_inactive', 0)}, "
                 f"unsupported {normal.get('rejected_unsupported', 0)}, "
                 f"type {normal.get('rejected_type', 0)}, "
                 f"unverified payout {normal.get('rejected_payout_unverified', 0)}, "
-                f"below minimum {normal.get('rejected_payout_below_minimum', 0)}\\n"
+                f"below minimum {normal.get('rejected_payout_below_minimum', 0)}\n"
                 f"OTC: {otc.get('catalogue', 0)} listed | "
-                f"{otc.get('active', 0)} active | {otc.get('supported', 0)} SDK-supported\\n"
+                f"{otc.get('active', 0)} active | {otc.get('supported', 0)} SDK-supported\n"
                 f"  Rejected: inactive {otc.get('rejected_inactive', 0)}, "
                 f"unsupported {otc.get('rejected_unsupported', 0)}, "
                 f"type {otc.get('rejected_type', 0)}, "
@@ -413,9 +413,9 @@ async def button_handler(
                 f"below minimum {otc.get('rejected_payout_below_minimum', 0)}"
             )
             rejection_summary = (
-                "\\n\\nANALYSIS RESULTS\\n"
+                "\n\nANALYSIS RESULTS\n"
                 f"NORMAL: {normal.get('analysis_errors', 0)} data errors, "
-                f"{normal.get('strategy_rejections', 0)} strategy rejections\\n"
+                f"{normal.get('strategy_rejections', 0)} strategy rejections\n"
                 f"OTC: {otc.get('analysis_errors', 0)} data errors, "
                 f"{otc.get('strategy_rejections', 0)} strategy rejections"
             )
@@ -423,7 +423,7 @@ async def button_handler(
             if scan["assets_scanned"] == 0:
                 await processing.edit_text(
                     "⚡ QUICK SCAN COMPLETE\n\n"
-                    f"{market_summary}\n\n"
+                    f"{market_summary}{diagnostic_summary}{rejection_summary}\n\n"
                     "No supported active assets with verified payout at or above "
                     f"{minimum_payout}% were available.\nNo signal generated.",
                     reply_markup=main_menu(),
@@ -433,7 +433,7 @@ async def button_handler(
             if not scan["qualified"]:
                 await processing.edit_text(
                     "⚡ QUICK SCAN COMPLETE\n\n"
-                    f"{market_summary}\n"
+                    f"{market_summary}{diagnostic_summary}{rejection_summary}\n"
                     f"Total scanned: {scan['assets_scanned']}\n"
                     "Qualified setups: 0\n"
                     "No asset satisfied all four original strategy components.\n"
@@ -444,7 +444,7 @@ async def button_handler(
 
             await processing.edit_text(
                 f"⚡ QUICK SCAN: {len(scan['qualified'])} CANDIDATES\n\n"
-                f"{market_summary}\n\n"
+                f"{market_summary}{diagnostic_summary}{rejection_summary}\n\n"
                 "I will check qualified assets one at a time.\n"
                 "Select the announced pair. Recheck in 60 seconds."
             )
@@ -597,7 +597,7 @@ async def button_handler(
                     )
                     await query.message.reply_text(
                         f"⚠️ ERROR • {candidate.get('symbol', 'UNKNOWN')}\n"
-                        "Candidate could not be revalidated. No signal."
+                        f"Revalidation failed ({type(candidate_error).__name__}). No signal."
                     )
                     expired += 1
 
