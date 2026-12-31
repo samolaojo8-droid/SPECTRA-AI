@@ -886,14 +886,16 @@ Execution: READ-ONLY
                 for record in records:
                     arrow = "🟢 CALL" if record.direction == "BUY" else "🔴 PUT"
                     lines.extend([
-                        f"{arrow} • {record.symbol} ({record.market})",
-                        f"Payout: {record.payout_percent:g}% | Reference: {record.reference_price}",
-                        f"Entry planned: {record.planned_entry_at.strftime('%H:%M:%S')} UTC",
-                        f"Expiry planned: {record.planned_expiry_at.strftime('%H:%M:%S')} UTC",
-                        "Outcome: UNVERIFIED",
+                        f"{arrow} — {record.symbol}",
+                        f"Market: {record.market}",
+                        f"Payout: {record.payout_percent:g}%",
+                        f"Reference price: {record.reference_price}",
+                        f"Entry: {record.planned_entry_at.strftime('%H:%M:%S')} UTC",
+                        f"Expiry: {record.planned_expiry_at.strftime('%H:%M:%S')} UTC",
+                        "Status: UNVERIFIED",
                         "",
                     ])
-                lines.append("Only verified DEMO entry/expiry prices can establish an outcome.")
+                lines.append("Outcome is pending verified DEMO prices.")
                 message = "\n".join(lines)
 
         await query.message.edit_text(message, reply_markup=main_menu())
