@@ -280,3 +280,17 @@ def test_zero_gap_metadata_does_not_reject_analysis():
     result = run_async(pipeline.analyze("EURUSD"))
     assert result["status"] == "SUCCESS"
     assert result["signal"] == "BUY"
+
+
+
+def test_pipeline_can_attach_seven_component_candidate_without_changing_baseline():
+    pipeline, _, indicators, strategy = make_pipeline()
+    result = run_async(
+        pipeline.analyze("EURUSD", "NORMAL", "1m", include_research=True)
+    )
+    assert result["signal"] == "BUY"
+    assert result["qualified"] is True
+    assert result["seven_component_research"]["research_only"] is True
+    assert result["seven_component_research"]["production_enabled"] is False
+    assert result["seven_component_research"]["trading_enabled"] is False
+    strategy.analyze.assert_called_once()
