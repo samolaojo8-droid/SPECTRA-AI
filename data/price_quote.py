@@ -1,7 +1,8 @@
 """Read-only latest Pocket Option DEMO price snapshot.
 
 A quote is usable only when it comes from a fresh provider tick for the exact
-requested asset and market. This module never imports or calls order APIs.
+requested asset and market. Handles both mapping and SDK model tick payloads.
+This module never imports or calls order APIs.
 """
 from __future__ import annotations
 
@@ -36,6 +37,20 @@ class PocketOptionPriceQuote:
         self.clock = clock
 
     @staticmethod
+    def _field(item, name):
+        if isinstance(item, dict):
+            return item.get(name)
+        return getattr(item, name, None)
+
+    @classmethod
+    def _asset_name(cls, item):
+        value = cls._field(item, "asset")
+        if value is None:
+            return ""
+        value = getattr(value, "value", value)
+        return str(value).strip()
+
+    @staticmethod
     def _validate_market(market):
         if not isinstance(market, str) or market.strip().upper() not in {"NORMAL", "OTC"}:
             raise PriceQuoteError("Market must be NORMAL or OTC.")
@@ -66,7 +81,10 @@ class PocketOptionPriceQuote:
         market = self._validate_market(market)
         self._validate_configuration()
 
-        provider_symbol = f"{symbol[:-4] if symbol.endswith('_OTC') else symbol}_otc" if market == "OTC" else symbol
+        provider_symbol = (
+            f"{symbol[:-4] if symbol.endswith('_OTC') else symbol}_otc"
+            if market == "OTC" else symbol
+        )
         if market == "NORMAL" and provider_symbol.endswith("_OTC"):
             raise PriceQuoteError("An OTC asset cannot be requested from NORMAL market.")
 
@@ -86,7 +104,7 @@ class PocketOptionPriceQuote:
         client = factory()
         authenticated = asyncio.Event()
         received = asyncio.Event()
-        result = {"quote": None, "error": None}
+        result = {"quote": None}
 
         async def on_connect():
             authorization = AuthorizationData.model_validate({
@@ -110,20 +128,27 @@ class PocketOptionPriceQuote:
             if not isinstance(items, (list, tuple)):
                 items = [items]
             for item in items:
-                if not isinstance(item, dict):
-                    continue
-                received_asset = str(item.get("asset", "")).strip()
-                if received_asset.lower() != provider_symbol.lower():
+                if self._asset_name(item).lower() != provider_symbol.lower():
                     continue
                 try:
-                    timestamp = float(item.get("timestamp"))
-                    price = float(item.get("value"))
+                    timestamp = float(self._field(item, "timestamp"))
+                    price = float(self._field(item, "value"))
                 except (TypeError, ValueError, OverflowError):
                     continue
-                if not math.isfinite(timestamp) or not math.isfinite(price) or timestamp <= 0 or price <= 0:
+                if (
+                    not math.isfinite(timestamp)
+                    or not math.isfinite(price)
+                    or timestamp <= 0
+                    or price <= 0
+                ):
                     continue
-                result["quote"] = {"symbol": symbol, "market": market, "provider_symbol": provider_symbol,
-                                   "price": price, "timestamp": timestamp}
+                result["quote"] = {
+                    "symbol": symbol,
+                    "market": market,
+                    "provider_symbol": provider_symbol,
+                    "price": price,
+                    "timestamp": timestamp,
+                }
                 received.set()
 
         client.on.connect(on_connect)
@@ -154,7 +179,9 @@ class PocketOptionPriceQuote:
         except PriceQuoteError:
             raise
         except Exception as exc:
-            raise PriceQuoteError(f"Unable to verify live Pocket Option price ({type(exc).__name__}).") from exc
+            raise PriceQuoteError(
+                f"Unable to verify live Pocket Option price ({type(exc).__name__})."
+            ) from exc
         finally:
             try:
                 await client.disconnect()
