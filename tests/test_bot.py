@@ -229,7 +229,7 @@ def test_quick_scan_button_reports_no_qualified_setup(monkeypatch):
     update.callback_query.answer.assert_awaited_once()
     update.callback_query.message.edit_text.assert_awaited_once()
     processing_message.edit_text.assert_awaited_once()
-    scan.assert_not_awaited()
+    scan.assert_awaited_once()
     catalog_client.fetch.assert_awaited_once()
     final_message = processing_message.edit_text.await_args.args[0]
     assert "No supported, active assets" in final_message
