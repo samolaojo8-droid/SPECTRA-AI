@@ -367,11 +367,10 @@ async def button_handler(
             return
 
         processing = await query.message.edit_text(
-            "⚡ SPECTRA QUICK SCAN STARTED\n\n"
-            "Scanning NORMAL + OTC for all qualified assets.\n"
-            f"Minimum verified payout: {minimum_payout}%\n"
-            "Timeframe: 1 minute | Expiration: 1 minute\n"
-            "Signals are delivered sequentially. DEMO / READ-ONLY."
+            "⚡ QUICK SCAN STARTED\n\n"
+            "Scanning NORMAL + OTC...\n"
+            f"Minimum payout: {minimum_payout}% | Chart: 1m | Expiry: 1m\n"
+            "DEMO • READ-ONLY"
         )
         try:
             catalog = await PocketOptionCatalog().fetch()
@@ -408,11 +407,9 @@ async def button_handler(
                 return
 
             await processing.edit_text(
-                "⚡ QUICK SCAN FOUND QUALIFIED CANDIDATES\n\n"
-                f"Qualified candidates: {len(scan['qualified'])}\n"
-                "Starting sequential preparation. I will send one asset at a time.\n"
-                "Select each announced pair on Pocket Option. No READY button is required.\n"
-                "A fresh analysis is performed after the 1-minute preparation interval."
+                f"⚡ QUICK SCAN: {len(scan['qualified'])} CANDIDATES\n"
+                "I will check them one at a time.\n"
+                "Select the announced pair. Recheck in 60 seconds."
             )
 
             delivered = 0
@@ -446,15 +443,11 @@ async def button_handler(
                     continue
 
                 await query.message.reply_text(
-                    "🟡 SPECTRA — PREPARE ASSET\n\n"
-                    f"Queue: {index}/{len(scan['qualified'])}\n"
-                    f"Pair: {candidate['symbol']}\n"
-                    f"Market: {candidate['market']}\n"
-                    f"Verified payout: {current_asset['payout_percent']}%\n"
-                    "Chart timeframe: 1 minute\n"
-                    "Expiration: 1 minute\n\n"
-                    "Select this pair now. I will automatically recheck it after "
-                    "the 1-minute preparation interval. No confirmation button needed."
+                    f"⏳ PREPARE {index}/{len(scan['qualified'])}\n\n"
+                    f"{candidate['symbol']} • {candidate['market']}\n"
+                    f"Payout: {current_asset['payout_percent']}%\n"
+                    "Chart: 1m • Expiry: 1m\n\n"
+                    "Select this pair. Checking again in 60 seconds."
                 )
 
                 await asyncio.sleep(60)
@@ -504,11 +497,8 @@ async def button_handler(
 
                 if not fresh_ok or not still_available:
                     await query.message.reply_text(
-                        "🟠 SPECTRA — NO ENTRY\n\n"
-                        f"Pair: {candidate['symbol']} ({candidate['market']})\n"
-                        "The fresh four-component setup did not remain qualified, "
-                        "or its payout/availability could not be revalidated.\n"
-                        "Instruction: WAIT — do not use the earlier scan result."
+                        f"⏭ SKIPPED • {candidate['symbol']}\n"
+                        "Setup or payout changed. No signal."
                     )
                     expired += 1
                     continue
@@ -523,11 +513,8 @@ async def button_handler(
                     ).get_latest(candidate["symbol"], candidate["market"])
                 except PriceQuoteError as exc:
                     await query.message.reply_text(
-                        "🟠 SPECTRA — NO ENTRY\n\n"
-                        f"Pair: {candidate['symbol']} ({candidate['market']})\n"
-                        "A fresh matching Pocket Option price could not be verified.\n"
-                        f"Reason: {exc}\n"
-                        "Instruction: WAIT — no price-unsynchronised signal was issued."
+                        f"⏭ SKIPPED • {candidate['symbol']}\n"
+                        "Pocket Option price feed returned no fresh tick. No signal."
                     )
                     expired += 1
                     continue
@@ -538,10 +525,8 @@ async def button_handler(
                 quote_age = now.timestamp() - float(live_quote["timestamp"])
                 if quote_age < -1.0 or quote_age > 3.0:
                     await query.message.reply_text(
-                        "🟠 SPECTRA — NO ENTRY\n\n"
-                        f"Pair: {candidate['symbol']} ({candidate['market']})\n"
-                        "The live price became stale before signal delivery.\n"
-                        "Instruction: WAIT — run a fresh scan."
+                        f"⏭ SKIPPED • {candidate['symbol']}\n"
+                        "Price quote expired. No signal."
                     )
                     expired += 1
                     continue
@@ -553,34 +538,24 @@ async def button_handler(
                     "🟢 CALL / BUY" if fresh["signal"] == "BUY"
                     else "🔴 PUT / SELL"
                 )
-                reference_price = (fresh.get("indicators") or {}).get("price")
                 await query.message.reply_text(
-                    "🟢 SPECTRA — FRESH SIGNAL (PRICE-SYNCED)\n\n"
-                    f"Pair: {candidate['symbol']}\n"
-                    f"Market: {candidate['market']}\n"
-                    f"Direction: {direction}\n"
-                    f"Pocket Option live price: {live_quote['price']}\n"
-                    f"Last completed-candle close: {reference_price}\n"
-                    f"Live tick age at verification: {live_quote['age_seconds']:.2f}s\n"
-                    "Price source: Pocket Option DEMO live tick\n"
-                    "Chart timeframe: 1 minute\n"
-                    "Expiration: 1 minute\n"
-                    f"Entry window opens: {entry_time.strftime('%H:%M:%S')} UTC\n"
-                    f"Expiry reference: {expiry_time.strftime('%H:%M:%S')} UTC\n\n"
-                    "PRICE RULE: confirm the Pocket Option chart still shows the "
-                    "live price near the quoted value before entry. If it has moved "
-                    "materially or the entry time has passed, SKIP; do not chase.\n"
-                    "All four original components passed on fresh analysis.\n"
-                    "Manual DEMO only — SPECTRA places no orders."
+                    "🟢 FRESH SIGNAL\n\n"
+                    f"{direction} • {candidate['symbol']}\n"
+                    f"Market: {candidate['market']} • Payout: {current_asset['payout_percent']}%\n"
+                    f"Live price: {live_quote['price']}\n"
+                    "Chart: 1m • Expiry: 1m\n"
+                    f"Entry: {entry_time.strftime('%H:%M:%S')} UTC\n"
+                    f"Expiry: {expiry_time.strftime('%H:%M:%S')} UTC\n\n"
+                    "Check the chart price. If it has moved or entry time passed, skip.\n"
+                    "DEMO only • No orders placed."
                 )
                 delivered += 1
 
             await query.message.reply_text(
-                "🏁 QUICK SCAN QUEUE FINISHED\n\n"
-                f"Qualified candidates found: {len(scan['qualified'])}\n"
-                f"Fresh directional signals delivered: {delivered}\n"
-                f"Skipped / invalidated: {expired}\n"
-                "No trades were executed. Run QUICK SCAN again for a new queue.",
+                "🏁 SCAN COMPLETE\n\n"
+                f"Candidates: {len(scan['qualified'])} • Signals: {delivered}\n"
+                f"Skipped: {expired}\n"
+                "DEMO only • No trades placed.",
                 reply_markup=main_menu(),
             )
 
