@@ -257,7 +257,7 @@ async def main():
     )
 
     def summarize_variant(backtest_result):
-        stats = backtest_result["statistics"].get("1m", {})
+        stats = backtest_result["statistics"].get("expirations", {}).get("1m", {})
         wins = int(stats.get("wins", 0))
         losses = int(stats.get("losses", 0))
         decisive = wins + losses
@@ -300,6 +300,10 @@ async def main():
             and baseline_comparison["win_rate_percent"] is not None
             and seven_comparison["win_rate_percent"] is not None
             else None
+        ),
+        "signal_retention_percent": (
+            round(seven_comparison["signals_generated"] / baseline_comparison["signals_generated"] * 100, 2)
+            if baseline_comparison["signals_generated"] else None
         ),
         "minimum_sample_met": enough_for_screen,
         "evidence_status": "DESCRIPTIVE_HISTORICAL_SCREEN_ONLY" if enough_for_screen else "INSUFFICIENT_DECISIVE_SAMPLE",
