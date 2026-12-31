@@ -529,10 +529,12 @@ async def button_handler(
                         )
                         if payout_fresh else []
                     )
-                    still_available = any(
-                        item["symbol"] == candidate["symbol"]
-                        for item in payout_matches_now
+                    verified_asset_now = next(
+                        (item for item in payout_matches_now
+                         if item["symbol"] == candidate["symbol"]),
+                        None,
                     )
+                    still_available = verified_asset_now is not None
 
                     if not fresh_ok or not still_available:
                         await query.message.reply_text(
@@ -541,6 +543,10 @@ async def button_handler(
                         )
                         expired += 1
                         continue
+
+                    # Use the payout from the final fresh catalogue snapshot,
+                    # not the earlier preparation snapshot.
+                    current_asset = verified_asset_now
 
                     # Obtain a separate live tick from the same Pocket Option
                     # DEMO feed. Historical candle close is not treated as the
