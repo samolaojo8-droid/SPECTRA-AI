@@ -71,3 +71,18 @@ def test_unsupported_sdk_assets_are_never_offered():
     })
     rows = filter_catalog(catalog, "NORMAL", 90, 100)
     assert "EURJPY" not in [row["symbol"] for row in rows]
+
+
+
+def test_stock_and_crypto_assets_are_not_offered_as_currency_pairs():
+    catalog = sample_catalog()
+    catalog["assets"].extend([
+        {"symbol": "AAPL", "market": "NORMAL", "asset_type": "stock",
+         "is_active": True, "sdk_supported": True, "payout_percent": 95,
+         "payout_verified": True},
+        {"symbol": "BTCUSD", "market": "NORMAL", "asset_type": "cryptocurrency",
+         "is_active": True, "sdk_supported": True, "payout_percent": 95,
+         "payout_verified": True},
+    ])
+    rows = filter_catalog(catalog, "NORMAL", 90, 100)
+    assert {row["symbol"] for row in rows} == {"EURUSD"}
