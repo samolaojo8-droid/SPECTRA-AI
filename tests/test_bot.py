@@ -36,6 +36,7 @@ def make_callback_update(callback_data):
         data=callback_data,
         answer=AsyncMock(),
         message=SimpleNamespace(
+            chat_id=123456,
             reply_text=AsyncMock(),
             edit_text=AsyncMock(),
         ),
