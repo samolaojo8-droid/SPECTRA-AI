@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from engine.backtester import Backtester
+from engine.seven_component_strategy import SevenComponentStrategyEngine
 
 
 def make_candles(count=120):
@@ -576,3 +577,21 @@ def test_statistics_handles_only_unavailable_results():
 
     assert stats["unavailable"] == 1
     assert stats["win_rate"] is None
+
+
+def test_backtester_supports_seven_component_research_variant():
+    tester = Backtester(
+        minimum_history=60,
+        minimum_score=100,
+        strategy_engine=SevenComponentStrategyEngine(),
+        extended_indicators=True,
+    )
+    result = tester.run(
+        make_candles(180),
+        "EURUSD",
+        "NORMAL",
+    )
+    assert result["candles_tested"] == 180
+    assert isinstance(result["results"], list)
+    assert tester.extended_indicators is True
+    assert isinstance(tester.strategy, SevenComponentStrategyEngine)
