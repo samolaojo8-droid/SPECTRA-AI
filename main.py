@@ -307,7 +307,9 @@ Candles analyzed: {result.get("candles_analyzed", 0)}
 
 Execution: MANUAL ONLY
 
-⚠️ Score is a confluence checklist, not a win probability.\nSeven-component output below is research-only.\nNo orders are placed by SPECTRA-AI.
+⚠️ Score is a confluence checklist, not a win probability.
+Seven-component output below is research-only.
+No orders are placed by SPECTRA-AI.
 """
 
 
