@@ -33,7 +33,8 @@ def main():
     json_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
     fields = [
         "symbol", "name", "market", "is_active", "sdk_supported",
-        "payout_percent", "payout_verified", "retrieved_at",
+        "payout_percent", "payout_verified", "payout_source",
+        "retrieved_at", "source_scheduled_at",
     ]
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields)
@@ -46,6 +47,7 @@ def main():
     print(f"NORMAL: {catalog['summary']['normal_assets']}")
     print(f"OTC: {catalog['summary']['otc_assets']}")
     print(f"SDK-supported assets: {catalog['summary']['sdk_supported_assets']}")
+    print(f"Active SDK-supported assets: {sum(row['is_active'] and row['sdk_supported'] for row in catalog['assets'])}")
     print(f"Verified payouts: {catalog['summary']['assets_with_verified_payout']}")
     print(f"JSON: {json_path}")
     print(f"CSV: {csv_path}")
