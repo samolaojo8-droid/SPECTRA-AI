@@ -1,15 +1,6 @@
 name: Pocket Option DEMO Multi-Asset Research
 
 on:
-  push:
-    branches:
-      - integration/binaryoptionstoolsv2
-    paths:
-      - '.github/workflows/pocket-option-demo-multi-asset.yml'
-      - 'scripts/pocket_option_demo_backtest.py'
-      - 'engine/backtester.py'
-      - 'engine/strategy.py'
-      - 'research/validation.py'
   workflow_dispatch:
     inputs:
       candle_limit:
@@ -21,7 +12,6 @@ on:
           - "1000"
           - "2000"
           - "5000"
-
 permissions:
   contents: read
 
