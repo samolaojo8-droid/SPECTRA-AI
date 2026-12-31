@@ -52,13 +52,20 @@ async def run_quick_scan(
     # cannot crowd every OTC asset (or vice versa) out of the scan.
     selected = []
     assets_available = 0
+    market_stats = {
+        market: {"eligible": 0, "scanned": 0, "qualified": 0}
+        for market in ("NORMAL", "OTC")
+    }
     for market in ("NORMAL", "OTC"):
         market_assets = filter_catalog(catalog, market, minimum_payout, 100)
         market_assets.sort(
             key=lambda item: (-item["payout_percent"], item["symbol"])
         )
+        market_stats[market]["eligible"] = len(market_assets)
         assets_available += len(market_assets)
-        selected.extend(market_assets[:max_assets])
+        market_selected = market_assets[:max_assets]
+        market_stats[market]["scanned"] = len(market_selected)
+        selected.extend(market_selected)
 
     selected.sort(
         key=lambda item: (-item["payout_percent"], item["market"], item["symbol"])
@@ -119,10 +126,14 @@ async def run_quick_scan(
             item["symbol"],
         )
     )
+    for item in qualified:
+        market_stats[item["market"]]["qualified"] += 1
+
     return {
         "assets_available": assets_available,
         "assets_scanned": len(selected),
         "assets_skipped_by_limit": max(0, assets_available - len(selected)),
+        "market_stats": market_stats,
         "minimum_payout": minimum_payout,
         "qualified_count": len(qualified),
         "qualified": qualified,
