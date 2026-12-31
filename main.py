@@ -29,6 +29,7 @@ from data.persistent_stream import PersistentStream
 from database.candle_repository import CandleRepository
 from services.market_data_service import MarketDataService
 from services.quick_scan import run_quick_scan, quick_scan_min_payout
+from services.signal_history import SignalHistoryRepository
 
 
 # ============================================================
@@ -576,6 +577,29 @@ async def button_handler(
                         "🟢 CALL / BUY" if fresh["signal"] == "BUY"
                         else "🔴 PUT / SELL"
                     )
+                    # Persist the research signal before delivery. This is a
+                    # reference quote, not a guaranteed entry fill or a trade.
+                    history_repository = context.application.bot_data.get("signal_history_repository")
+                    if history_repository is None:
+                        await query.message.reply_text(
+                            f"⏭ SKIPPED • {candidate['symbol']}\\nSignal history storage is unavailable. No signal was issued."
+                        )
+                        expired += 1
+                        continue
+                    history_repository.record_signal(
+                        chat_id=query.message.chat_id,
+                        symbol=candidate["symbol"],
+                        market=candidate["market"],
+                        direction=fresh["signal"],
+                        timeframe="1m",
+                        expiration="1m",
+                        payout_percent=current_asset["payout_percent"],
+                        reference_price=live_quote["price"],
+                        quote_timestamp=datetime.fromtimestamp(float(live_quote["timestamp"]), timezone.utc),
+                        planned_entry_at=entry_time,
+                        planned_expiry_at=expiry_time,
+                    )
+
                     await query.message.reply_text(
                         "🟢 FRESH SIGNAL\n\n"
                         f"{direction} • {candidate['symbol']}\n"
@@ -842,19 +866,29 @@ Execution: READ-ONLY
 
     elif query.data == "history":
 
-        message = """
-📈 SIGNAL HISTORY
+        repository = context.application.bot_data.get("signal_history_repository")
+        if repository is None:
+            message = "📈 SIGNAL HISTORY\\n\\nHistory storage is unavailable. No results can be displayed."
+        else:
+            records = repository.recent(chat_id=query.message.chat_id, limit=10)
+            if not records:
+                message = "📈 SIGNAL HISTORY\\n\\nNo research signals have been recorded yet."
+            else:
+                lines = ["📈 RECENT RESEARCH SIGNALS", ""]
+                for record in records:
+                    arrow = "🟢 CALL" if record.direction == "BUY" else "🔴 PUT"
+                    lines.extend([
+                        f"{arrow} • {record.symbol} ({record.market})",
+                        f"Payout: {record.payout_percent:g}% | Reference: {record.reference_price}",
+                        f"Entry planned: {record.planned_entry_at.strftime('%H:%M:%S')} UTC",
+                        f"Expiry planned: {record.planned_expiry_at.strftime('%H:%M:%S')} UTC",
+                        "Outcome: UNVERIFIED",
+                        "",
+                    ])
+                lines.append("Only verified DEMO entry/expiry prices can establish an outcome.")
+                message = "\\n".join(lines)
 
-No validated signals are available.
-
-Signal history storage has not yet
-been connected.
-"""
-
-        await query.message.edit_text(
-            message,
-            reply_markup=main_menu(),
-        )
+        await query.message.edit_text(message, reply_markup=main_menu())
 
     # --------------------------------------------------------
     # SETTINGS
@@ -946,6 +980,14 @@ async def post_init(application: Application):
     )
 
     repository = None
+
+    try:
+        application.bot_data["signal_history_repository"] = SignalHistoryRepository(
+            database_url=config.DATABASE_URL
+        )
+    except Exception:
+        logger.exception("Unable to initialize persistent signal history.")
+        application.bot_data["signal_history_repository"] = None
 
     try:
 
