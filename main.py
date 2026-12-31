@@ -609,7 +609,8 @@ async def button_handler(
                         f"Entry: {entry_time.strftime('%H:%M:%S')} UTC\n"
                         f"Expiry: {expiry_time.strftime('%H:%M:%S')} UTC\n\n"
                         "Check the chart price. If it has moved or entry time passed, skip.\n"
-                        "DEMO only • No orders placed."
+                        "DEMO / READ-ONLY ONLY.\n"
+                        "NO REAL-MONEY TRADING • NO AUTOMATED ORDER PLACEMENT."
                     )
                     delivered += 1
 
@@ -629,7 +630,8 @@ async def button_handler(
                 "🏁 SCAN COMPLETE\n\n"
                 f"Candidates: {len(scan['qualified'])} • Signals: {delivered}\n"
                 f"Skipped: {expired}\n"
-                "DEMO only • No trades placed.",
+                "DEMO / READ-ONLY ONLY.\n"
+                "NO REAL-MONEY TRADING • NO AUTOMATED ORDER PLACEMENT.",
                 reply_markup=main_menu(),
             )
 
