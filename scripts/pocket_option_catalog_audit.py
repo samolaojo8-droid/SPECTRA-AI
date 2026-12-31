@@ -32,7 +32,7 @@ def main():
 
     json_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
     fields = [
-        "symbol", "name", "market", "is_active",
+        "symbol", "name", "market", "is_active", "sdk_supported",
         "payout_percent", "payout_verified", "retrieved_at",
     ]
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
@@ -45,6 +45,7 @@ def main():
     print(f"Assets: {catalog['summary']['total_assets']}")
     print(f"NORMAL: {catalog['summary']['normal_assets']}")
     print(f"OTC: {catalog['summary']['otc_assets']}")
+    print(f"SDK-supported assets: {catalog['summary']['sdk_supported_assets']}")
     print(f"Verified payouts: {catalog['summary']['assets_with_verified_payout']}")
     print(f"JSON: {json_path}")
     print(f"CSV: {csv_path}")
