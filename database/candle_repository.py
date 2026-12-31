@@ -58,6 +58,10 @@ class RepositoryError(Exception):
     """Raised when candle persistence fails."""
 
 
+class InvalidCandleError(RepositoryError):
+    """Raised when a candle fails validation before storage."""
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -531,7 +535,7 @@ class CandleRepository:
 
         except (ValueError, TypeError) as exc:
 
-            raise RepositoryError(
+            raise InvalidCandleError(
                 str(exc)
             ) from exc
 
@@ -599,7 +603,7 @@ class CandleRepository:
 
         except (ValueError, TypeError) as exc:
 
-            raise RepositoryError(
+            raise InvalidCandleError(
                 str(exc)
             ) from exc
 

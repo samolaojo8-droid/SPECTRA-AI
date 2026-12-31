@@ -11,6 +11,11 @@ Features:
 - Detects missing candle intervals.
 - Does not fabricate candles for missing data.
 - Does not place trades.
+
+Volume:
+The live Pocket Option feed sends only asset, timestamp and price.
+A live candle's ``volume`` is the number of price updates received in
+its interval (a tick count). It is not traded market volume.
 """
 
 import math

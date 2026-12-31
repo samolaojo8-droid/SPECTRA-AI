@@ -117,7 +117,8 @@ class MarketDataClient:
             timestamp_float = float(timestamp_value)
             timestamp = int(timestamp_float)
             prices = {key: float(candle[key]) for key in ("open", "high", "low", "close")}
-            volume = float(candle["volume"])
+            raw_volume = candle["volume"]
+            volume = float(raw_volume)
         except (TypeError, ValueError, OverflowError) as exc:
             raise MarketDataError("Invalid candle values.") from exc
         values = list(prices.values()) + [volume]
@@ -131,6 +132,11 @@ class MarketDataClient:
             raise MarketDataError("Invalid candle high.")
         if prices["low"] > min(prices["open"], prices["close"], prices["high"]):
             raise MarketDataError("Invalid candle low.")
+        # Volume is a tick count. Integral floats are converted losslessly;
+        # fractions and booleans are never rounded or coerced into a count.
+        if isinstance(raw_volume, bool) or not volume.is_integer():
+            raise MarketDataError("Volume must be a whole number.")
+        volume = raw_volume if isinstance(raw_volume, int) else int(volume)
         return {"time": timestamp, **prices, "volume": volume}
 
     @staticmethod

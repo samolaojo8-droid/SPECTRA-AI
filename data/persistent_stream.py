@@ -4,7 +4,10 @@ import os
 from typing import Any, AsyncIterator, Dict, Optional
 
 from data.stream_coordinator import StreamCoordinator
-from database.candle_repository import CandleRepository
+from database.candle_repository import (
+    CandleRepository,
+    InvalidCandleError,
+)
 
 
 logger = logging.getLogger("SPECTRA.PERSISTENT_STREAM")
@@ -107,6 +110,7 @@ class PersistentStream:
         self.candles_saved = 0
         self.duplicates = 0
         self.persistence_errors = 0
+        self.candles_rejected = 0
 
     def _prepare_candle(
         self,
@@ -200,6 +204,24 @@ class PersistentStream:
                         prepared
                     )
 
+                except InvalidCandleError as exc:
+
+                    # Bad data affects only this candle. Database
+                    # failures below still stop the stream.
+                    self.candles_rejected += 1
+
+                    logger.error(
+                        "Skipped invalid candle: %s "
+                        "(symbol=%r market=%r time=%r volume=%r)",
+                        exc,
+                        prepared["symbol"],
+                        prepared["market"],
+                        prepared["time"],
+                        prepared["volume"],
+                    )
+
+                    continue
+
                 except Exception as exc:
 
                     self.persistence_errors += 1
@@ -277,6 +299,7 @@ class PersistentStream:
             "candles_saved": self.candles_saved,
             "duplicates": self.duplicates,
             "persistence_errors": self.persistence_errors,
+            "candles_rejected": self.candles_rejected,
             "market": getattr(
                 self.coordinator,
                 "market",

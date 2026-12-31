@@ -20,6 +20,10 @@ class StreamCoordinatorError(Exception):
     """Raised when stream coordination fails."""
 
 
+class CandleRejectedError(StreamCoordinatorError):
+    """Raised when a single candle fails validation."""
+
+
 class StreamCoordinator:
     def __init__(
         self,
@@ -93,8 +97,12 @@ class StreamCoordinator:
             }
         except Exception as exc:
             self.rejected_candles += 1
-            logger.warning("Rejected provider candle: %s", str(exc))
-            raise StreamCoordinatorError(str(exc)) from exc
+            logger.warning(
+                "Rejected provider candle: %s (symbol=%r market=%r time=%r volume=%r)",
+                exc, event.get("symbol"), event.get("market"),
+                event.get("time"), event.get("volume"),
+            )
+            raise CandleRejectedError(str(exc)) from exc
 
         self.received_candles += 1
         self.completed_candles += 1
@@ -141,7 +149,11 @@ class StreamCoordinator:
                     async for event in self.stream.connect(
                         symbols=normalized, market=self.market, params=stream_params
                     ):
-                        candle = self.process_event(event)
+                        try:
+                            candle = self.process_event(event)
+                        except CandleRejectedError:
+                            # Already counted and logged; keep the stream open.
+                            continue
                         if candle is not None:
                             yield candle
                 except asyncio.CancelledError:
