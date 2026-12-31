@@ -1,7 +1,12 @@
 """
 SPECTRA-AI Candle Builder
 
-Converts live market ticks into OHLC candles.
+Builds OHLC candles from observed live market ticks.
+
+The provider sends no candle-close event. The builder finalizes a candle, and
+sets "complete", when a tick for a later interval arrives (or close_current()
+is called). That flag does not show the whole interval was observed: the live
+stream applies that check before emitting a candle (see data.live_stream).
 
 Features:
 - Supports NORMAL and OTC markets.
@@ -225,7 +230,7 @@ class CandleBuilder:
         Process one tick.
 
         Returns:
-            Completed candle when the current interval ends.
+            Finalized candle when a tick for a later interval arrives.
             None when the tick updates an unfinished candle.
 
         Missing intervals are recorded but never fabricated.

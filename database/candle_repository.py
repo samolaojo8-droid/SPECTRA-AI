@@ -1,7 +1,10 @@
 """
 SPECTRA-AI Candle Repository.
 
-Persistent storage for completed market candles.
+Persistent storage for market candles marked complete.
+
+For live data, "complete" is inferred by SPECTRA from observed ticks, not
+confirmed by the provider (see data.live_stream).
 
 Supports:
 - SQLite

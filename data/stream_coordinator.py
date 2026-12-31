@@ -1,6 +1,13 @@
-"""Coordinates direct closed-candle subscriptions from the market provider.
+"""Coordinates live Pocket Option DEMO candle streams and their reconnection.
 
-No synthetic ticks or locally manufactured candles are created here.
+Pocket Option supplies live price ticks. It sends no candle-close event and
+does not confirm any candle. SPECTRA builds candles from the ticks it
+observes (see data.candle_builder), and data.live_stream passes on only those
+it infers to be complete. The "complete" flag checked here records that
+inference, not a confirmation from the provider.
+
+The rules and limits of that inference are described in data.live_stream.
+No synthetic ticks or prices are created.
 """
 import asyncio
 import logging
@@ -117,7 +124,7 @@ class StreamCoordinator:
             if event.get("timeframe") != self.timeframe:
                 raise ValueError("Candle timeframe does not match coordinator timeframe.")
             if event.get("complete") is not True:
-                raise ValueError("Only provider-confirmed closed candles may be processed.")
+                raise ValueError("Only candles marked complete may be processed.")
             candle_values = MarketDataClient._validate_candle(event)
             period = MarketDataClient.TIMEFRAMES[self.timeframe]
             if candle_values["time"] % period != 0:

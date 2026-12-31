@@ -1,4 +1,24 @@
-"""Read-only Pocket Option DEMO tick stream adapted into completed candles."""
+"""Read-only Pocket Option DEMO tick stream adapted into candles.
+
+Pocket Option supplies live ticks (asset, timestamp, price). It does not send
+candle-close events, so no live candle is confirmed by the provider. SPECTRA
+builds candles from the ticks it observes.
+
+Completeness is inferred conservatively from adjacent time intervals. A candle
+is emitted, marked complete, only if the same connection observed ticks in the
+interval before it, in its own interval, and in the interval after it.
+Otherwise it is discarded. This drops:
+
+- the partial first interval after every connect or reconnect;
+- the unfinished interval when a connection ends;
+- candles on both sides of a detected gap, meaning a whole interval with no
+  accepted tick.
+
+Limits: "complete" does not mean every tick was received. A short silence
+within an interval, or ticks lost near its edges while the neighbouring
+intervals still have at least one tick, cannot be guaranteed to be detected.
+A tick rejected as invalid or out of order is left out of its candle.
+"""
 import asyncio
 import logging
 import math

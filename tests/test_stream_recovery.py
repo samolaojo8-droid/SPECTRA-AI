@@ -1,16 +1,20 @@
 """Partial-candle handling, reconnection and stream health (offline fakes)."""
 import asyncio
+import inspect
 
 import pytest
+from pocket_option.models import UpdateCloseValueItem
 
 import main
+from data import candle_builder, live_stream, stream_coordinator
 from data.live_stream import (
     LiveMarketStream,
     LiveStreamConfigError,
     LiveStreamError,
 )
 from data.persistent_stream import PersistentStream
-from data.stream_coordinator import StreamCoordinator
+from data.stream_coordinator import StreamCoordinator, StreamCoordinatorError
+from database import candle_repository
 from database.candle_repository import CandleRepository, RepositoryError
 from services.market_data_service import MarketDataService
 
@@ -455,3 +459,56 @@ def test_failed_and_stopped_streams_are_reported(monkeypatch, repository):
     assert service.get_status()["healthy"] is False
     assert "FAILED" in main.describe_stream_health(service, "NORMAL")
     assert main.describe_stream_health(None, "OTC") == "Live stream: NOT RUNNING"
+
+
+# --- documented completion semantics ------------------------------------
+
+
+def test_provider_ticks_carry_no_candle_close_information():
+    assert set(UpdateCloseValueItem.model_fields) == {
+        "asset", "timestamp", "value",
+    }
+
+
+@pytest.mark.parametrize("module", [
+    live_stream, stream_coordinator, candle_builder, candle_repository,
+])
+def test_docs_do_not_claim_provider_confirmation(module):
+    source = " ".join(inspect.getsource(module).lower().split())
+    assert "provider-confirmed" not in source
+    assert "closed-candle subscriptions" not in source
+    assert "candle-close event" in source or "data.live_stream" in source
+
+
+@pytest.mark.parametrize("statement", [
+    "Pocket Option supplies live ticks",
+    "does not send candle-close events",
+    "SPECTRA builds candles from the ticks it observes",
+    "inferred conservatively from adjacent time intervals",
+    "partial first interval",
+    "both sides of a detected gap",
+    "cannot be guaranteed to be detected",
+])
+def test_live_stream_documents_completion_rules(statement):
+    assert statement in " ".join(live_stream.__doc__.split())
+
+
+@pytest.mark.parametrize("market", MARKETS)
+def test_silence_within_an_interval_is_not_detected(repository, market):
+    """The documented limit: one tick per interval satisfies the inference."""
+    ticks = [at(0, 59), at(1, 1, 1.2), at(2, 59)]
+    stream = build(
+        Provider(Connection(ticks), market=market), repository, market
+    )
+
+    asyncio.run(consume(stream, lambda: stream.candles_saved == 1))
+
+    [candle] = repository.get_candles("EURUSD", market)
+    assert candle["volume"] == 1
+
+
+def test_incomplete_candle_is_refused_without_claiming_confirmation():
+    event = {"event": "candle", "symbol": "EURUSD", "market": "NORMAL",
+             "timeframe": "1m", "complete": False}
+    with pytest.raises(StreamCoordinatorError, match="marked complete"):
+        StreamCoordinator().process_event(event)
