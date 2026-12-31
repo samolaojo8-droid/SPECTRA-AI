@@ -52,10 +52,54 @@ async def run_quick_scan(
     # cannot crowd every OTC asset (or vice versa) out of the scan.
     selected = []
     assets_available = 0
+    raw_assets = catalog.get("assets")
+    if not isinstance(raw_assets, list):
+        raise ValueError("Catalogue has no valid assets list.")
     market_stats = {
-        market: {"eligible": 0, "scanned": 0, "qualified": 0}
+        market: {
+            "catalogue": 0,
+            "active": 0,
+            "supported": 0,
+            "eligible": 0,
+            "scanned": 0,
+            "qualified": 0,
+            "rejected_inactive": 0,
+            "rejected_unsupported": 0,
+            "rejected_type": 0,
+            "rejected_payout_unverified": 0,
+            "rejected_payout_below_minimum": 0,
+            "analysis_errors": 0,
+            "strategy_rejections": 0,
+        }
         for market in ("NORMAL", "OTC")
     }
+    for row in raw_assets:
+        if not isinstance(row, dict):
+            continue
+        market = str(row.get("market", "")).strip().upper()
+        if market not in market_stats:
+            continue
+        stats = market_stats[market]
+        stats["catalogue"] += 1
+        if row.get("is_active") is True:
+            stats["active"] += 1
+        else:
+            stats["rejected_inactive"] += 1
+        if row.get("sdk_supported") is True:
+            stats["supported"] += 1
+        else:
+            stats["rejected_unsupported"] += 1
+        if row.get("asset_type") not in {"currency", "commodity"}:
+            stats["rejected_type"] += 1
+        if row.get("payout_verified") is not True:
+            stats["rejected_payout_unverified"] += 1
+        elif (
+            isinstance(row.get("payout_percent"), int)
+            and not isinstance(row.get("payout_percent"), bool)
+            and row["payout_percent"] < minimum_payout
+        ):
+            stats["rejected_payout_below_minimum"] += 1
+
     for market in ("NORMAL", "OTC"):
         market_assets = filter_catalog(catalog, market, minimum_payout, 100)
         market_assets.sort(
@@ -80,11 +124,13 @@ async def run_quick_scan(
                     market=asset["market"],
                 )
             except Exception as exc:
+                market_stats[asset["market"]]["analysis_errors"] += 1
                 return {
                     "symbol": asset["symbol"],
                     "market": asset["market"],
                     "payout_percent": asset["payout_percent"],
                     "qualified": False,
+                    "rejection_reason": "analysis_error",
                     "error": type(exc).__name__,
                 }
 
@@ -106,6 +152,13 @@ async def run_quick_scan(
             and result.get("score") == 100
             and all_checks_passed
         )
+        failed_checks = [
+            name for name in REQUIRED_CHECKS
+            if not isinstance(checks.get(name), dict)
+            or checks[name].get("passed") is not True
+        ]
+        if not qualified:
+            market_stats[asset["market"]]["strategy_rejections"] += 1
         return {
             "symbol": asset["symbol"],
             "market": asset["market"],
@@ -113,6 +166,8 @@ async def run_quick_scan(
             "signal": result.get("signal") if qualified else "WAIT",
             "score": result.get("score", 0),
             "qualified": qualified,
+            "rejection_reason": None if qualified else "strategy_or_analysis_not_qualified",
+            "failed_checks": failed_checks,
             "retrieved_at": result.get("retrieved_at"),
             "checks": checks,
         }
