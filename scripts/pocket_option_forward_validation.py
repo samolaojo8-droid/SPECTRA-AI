@@ -21,6 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from data.market_data import MarketDataClient, MarketDataError
 from engine.backtester import Backtester
+from engine.seven_component_strategy import SevenComponentStrategyEngine
 from research.forward_validation import ForwardValidationEngine
 
 
@@ -215,6 +216,21 @@ async def main():
         timeframe_seconds=60,
     )
 
+    # Evaluate the seven-component candidate on the exact same candles.
+    # This remains a separate research-only run; it cannot change the baseline.
+    seven_component_backtester = Backtester(
+        minimum_history=60,
+        minimum_score=100,
+        strategy_engine=SevenComponentStrategyEngine(),
+        extended_indicators=True,
+    )
+    seven_component_backtest = seven_component_backtester.run(
+        candles=candles,
+        symbol=args.symbol.upper(),
+        market=args.market,
+        timeframe_seconds=60,
+    )
+
     validation = ForwardValidationEngine(
         minimum_decisive=30,
         full_validation_minimum=100,
@@ -229,6 +245,7 @@ async def main():
         forward_end_time=collection["forward_end_time"],
         warmup_candles=collection["warmup_candles"],
         forward_candles=collection["forward_candles"],
+        candidate_records=seven_component_backtest["results"],
     )
 
     metadata = {
@@ -245,7 +262,7 @@ async def main():
         **collection,
         "limitations": [
             "This is a forward observation window, not a guarantee of future performance.",
-            "Signals use the unchanged EMA20/EMA50, RSI14 and confirmed Williams Fractals confluence.",
+            "The four-component baseline remains unchanged; the seven-component candidate is separately reported and research-only.",
             "Only completed one-minute candles are accepted; any data gap invalidates the run.",
             "The final extra candle is collected so the last eligible signal can reach its one-minute outcome.",
             "Actual payout is not retrieved or modelled; break-even values are reference scenarios only.",
@@ -265,6 +282,8 @@ async def main():
     print("Decisive outcomes:", validation["baseline"]["decisive"])
     print("Win rate:", validation["baseline"]["win_rate_percent"])
     print("95% Wilson interval:", validation["baseline"]["confidence_interval_95"])
+    print("Seven-component candidate decisive outcomes:", validation["seven_component_candidate"]["statistics"]["decisive"])
+    print("Seven-component candidate win rate:", validation["seven_component_candidate"]["statistics"]["win_rate_percent"])
     print("Forward validation report:", args.output_dir / "forward_validation.json")
     print("Forward candles:", args.output_dir / "forward_candles.csv")
     print("Decision:", validation["decision"])
