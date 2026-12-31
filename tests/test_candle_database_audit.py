@@ -1,4 +1,8 @@
-from scripts.audit_candle_database import audit_rows
+from scripts.audit_candle_database import audit_rows, audit_database
+from database.candle_repository import Base, MarketCandle
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 
 def candle(
@@ -126,3 +130,38 @@ def test_different_symbols_do_not_share_gap_calculations():
     assert report["overall_status"] == "PASS"
     assert report["summary"]["missing_intervals"] == 0
     assert len(report["series"]) == 2
+
+
+def test_database_audit_reads_actual_market_candle_model(tmp_path):
+    database_path = tmp_path / "audit.sqlite"
+    database_url = f"sqlite:///{database_path}"
+    setup_engine = create_engine(database_url)
+    Base.metadata.create_all(setup_engine)
+    factory = sessionmaker(bind=setup_engine)
+
+    try:
+        with factory() as session:
+            session.add(
+                MarketCandle(
+                    symbol="EURUSD",
+                    market="NORMAL",
+                    timeframe="1m",
+                    time=1700000040,
+                    open=1.1000,
+                    high=1.1050,
+                    low=1.0950,
+                    close=1.1020,
+                    volume=12,
+                    provider="TEST",
+                )
+            )
+            session.commit()
+    finally:
+        setup_engine.dispose()
+
+    report = audit_database(database_url)
+
+    assert report["overall_status"] == "PASS"
+    assert report["summary"]["total_rows_read"] == 1
+    assert report["series"][0]["symbol"] == "EURUSD"
+    assert report["series"][0]["market"] == "NORMAL"
