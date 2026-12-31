@@ -355,12 +355,20 @@ async def button_handler(
         await query.message.edit_text(WELCOME_MESSAGE, reply_markup=main_menu())
 
     elif query.data == "quick_scan":
-        minimum_payout = quick_scan_min_payout()
+        try:
+            minimum_payout = quick_scan_min_payout()
+        except ValueError as exc:
+            await query.message.edit_text(
+                f"QUICK SCAN CONFIGURATION ERROR\\n\\n{exc}",
+                reply_markup=main_menu(),
+            )
+            return
+
         processing = await query.message.edit_text(
-            "⚡ SPECTRA QUICK SCAN STARTED\\n\\n"
-            "Checking NORMAL and OTC markets.\\n"
-            f"Minimum verified payout: {minimum_payout}%\\n"
-            "The original four-component strategy remains unchanged.\\n\\n"
+            "⚡ SPECTRA QUICK SCAN STARTED\n\n"
+            "Checking NORMAL and OTC markets.\n"
+            f"Minimum verified payout: {minimum_payout}%\n"
+            "The original four-component strategy remains unchanged.\n\n"
             "This can take a few minutes. No orders are placed."
         )
         try:
@@ -385,21 +393,21 @@ async def button_handler(
 
             if scan["assets_scanned"] == 0:
                 await processing.edit_text(
-                    "⚡ QUICK SCAN COMPLETE\\n\\n"
+                    "⚡ QUICK SCAN COMPLETE\n\n"
                     "No supported, active assets with verified payout at or above "
-                    f"{minimum_payout}% were available.\\n\\n"
+                    f"{minimum_payout}% were available.\n\n"
                     "No signal generated."
                 )
                 return
 
             if not scan["qualified"]:
                 await processing.edit_text(
-                    "⚡ QUICK SCAN COMPLETE\\n\\n"
-                    f"Markets scanned: NORMAL + OTC\\n"
-                    f"Eligible assets checked: {scan['assets_scanned']}\\n"
-                    f"Minimum verified payout: {minimum_payout}%\\n"
-                    "Qualified setups: 0\\n\\n"
-                    "No asset satisfied all four baseline components.\\n"
+                    "⚡ QUICK SCAN COMPLETE\n\n"
+                    f"Markets scanned: NORMAL + OTC\n"
+                    f"Eligible assets checked: {scan['assets_scanned']}\n"
+                    f"Minimum verified payout: {minimum_payout}%\n"
+                    "Qualified setups: 0\n\n"
+                    "No asset satisfied all four baseline components.\n"
                     "No signal generated. The strategy was not relaxed."
                 )
                 return
@@ -438,9 +446,9 @@ async def button_handler(
 
             if winner is None:
                 await processing.edit_text(
-                    "⚡ QUICK SCAN RESULT WITHHELD\\n\\n"
+                    "⚡ QUICK SCAN RESULT WITHHELD\n\n"
                     "The qualified candidate no longer has a current verified payout "
-                    "or is no longer active.\\n"
+                    "or is no longer active.\n"
                     "Please run QUICK SCAN again."
                 )
                 return
@@ -452,36 +460,36 @@ async def button_handler(
                 else "🔴 PUT / SELL"
             )
             await processing.edit_text(
-                "⚡ SPECTRA AI — QUICK SCAN\\n\\n"
-                "STATUS: QUALIFIED SETUP\\n\\n"
-                f"Asset: {candidate['symbol']}\\n"
-                f"Market: {candidate['market']}\\n"
-                f"Direction: {direction}\\n"
-                f"Timeframe: {DEFAULT_TIMEFRAME}\\n"
-                f"Expiration reference: {DEFAULT_EXPIRATION}\\n"
-                f"Verified payout: {current_asset['payout_percent']}%\\n\\n"
-                "CONFLUENCE CHECKS\\n"
-                "EMA 20 / EMA 50: PASSED\\n"
-                "RSI 14: PASSED\\n"
-                "Confirmed Williams Fractals: PASSED\\n"
-                f"Confluence checklist: {candidate['score']}/100\\n\\n"
-                f"Assets scanned: {scan['assets_scanned']}\\n"
-                f"Qualified candidates: {scan['qualified_count']}\\n"
-                "Selection: Highest verified payout among qualified candidates.\\n\\n"
+                "⚡ SPECTRA AI — QUICK SCAN\n\n"
+                "STATUS: QUALIFIED SETUP\n\n"
+                f"Asset: {candidate['symbol']}\n"
+                f"Market: {candidate['market']}\n"
+                f"Direction: {direction}\n"
+                f"Timeframe: {DEFAULT_TIMEFRAME}\n"
+                f"Expiration reference: {DEFAULT_EXPIRATION}\n"
+                f"Verified payout: {current_asset['payout_percent']}%\n\n"
+                "CONFLUENCE CHECKS\n"
+                "EMA 20 / EMA 50: PASSED\n"
+                "RSI 14: PASSED\n"
+                "Confirmed Williams Fractals: PASSED\n"
+                f"Confluence checklist: {candidate['score']}/100\n\n"
+                f"Assets scanned: {scan['assets_scanned']}\n"
+                f"Qualified candidates: {scan['qualified_count']}\n"
+                "Selection: Highest verified payout among qualified candidates.\n\n"
                 "⚠️ Payout ranking is not a win-probability estimate. "
-                "This is a research-only qualified setup, not proof of an edge.\\n"
-                "Execution: DEMO / MANUAL ONLY\\n"
+                "This is a research-only qualified setup, not proof of an edge.\n"
+                "Execution: DEMO / MANUAL ONLY\n"
                 "No orders are placed by SPECTRA-AI.",
                 reply_markup=main_menu(),
             )
         except (CatalogError, MarketDataError, ValueError) as exc:
             await processing.edit_text(
-                f"QUICK SCAN UNAVAILABLE\\n\\n{exc}\\n\\nNo signal was issued."
+                f"QUICK SCAN UNAVAILABLE\n\n{exc}\n\nNo signal was issued."
             )
         except Exception:
             logger.exception("Unexpected QUICK SCAN failure.")
             await processing.edit_text(
-                "QUICK SCAN ERROR\\n\\nAn unexpected error occurred. "
+                "QUICK SCAN ERROR\n\nAn unexpected error occurred. "
                 "No signal was issued."
             )
 
@@ -594,7 +602,7 @@ async def button_handler(
             )
             if final_asset is None:
                 await processing.edit_text(
-                    f"ANALYSIS WITHHELD\\n\\n{symbol} no longer meets the selected market and payout range. No signal is being presented."
+                    f"ANALYSIS WITHHELD\n\n{symbol} no longer meets the selected market and payout range. No signal is being presented."
                 )
                 return
 
@@ -605,7 +613,7 @@ async def button_handler(
             )
             if age_seconds > 60:
                 await processing.edit_text(
-                    f"ANALYSIS WITHHELD\\n\\nThe final payout snapshot is stale ({age_seconds:.0f} seconds old). No signal is being presented. Please analyze the asset again."
+                    f"ANALYSIS WITHHELD\n\nThe final payout snapshot is stale ({age_seconds:.0f} seconds old). No signal is being presented. Please analyze the asset again."
                 )
                 return
 
