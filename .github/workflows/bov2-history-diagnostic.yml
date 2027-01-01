@@ -50,8 +50,8 @@ jobs:
       - name: Verify DEMO history through BinaryOptionsToolsV2
         run: |
           python scripts/bov2_history_diagnostic.py \
-            --targets "${{ inputs.targets }}" \
-            --candles "${{ inputs.candles }}" \
+            --targets "$DIAGNOSTIC_TARGETS" \
+            --candles "$DIAGNOSTIC_CANDLES" \
             --timeout 90 \
             --output artifacts/bov2-history-diagnostic/report.json
 
