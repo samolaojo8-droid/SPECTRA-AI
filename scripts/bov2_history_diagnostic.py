@@ -275,7 +275,8 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float,
         "request_failures": statuses.count("REQUEST_FAILED"),
         "signal_data_eligible": sum(item["signal_data_eligible"] for item in results),
         "assets": results, "research_only": True, "trading_enabled": False,
-        "orders_placed": False, "raw_prices_recorded": bool(export_candles_dir),\n        "candle_export_directory": export_candles_dir,
+        "orders_placed": False, "raw_prices_recorded": bool(export_candles_dir),
+        "candle_export_directory": export_candles_dir,
         "credentials_recorded": False,
     }
 
