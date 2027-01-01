@@ -3,6 +3,7 @@ import asyncio
 import logging
 import math
 import os
+import re
 
 from datetime import datetime, timezone
 from typing import Optional
@@ -68,8 +69,15 @@ class MarketDataClient:
     def _validate_symbol(symbol):
         if not isinstance(symbol, str):
             raise MarketDataError("Invalid symbol.")
-        symbol = symbol.strip().upper()
-        if not symbol or len(symbol) > 40 or not symbol.replace("_", "").isalnum():
+        symbol = symbol.strip()
+        # Pocket Option symbols legitimately include leading # (stocks) and
+        # hyphens (some crypto assets), in addition to underscores.
+        if (
+            not symbol
+            or len(symbol) > 40
+            or not re.fullmatch(r"[A-Za-z0-9#_-]+", symbol)
+            or not any(character.isalnum() for character in symbol)
+        ):
             raise MarketDataError("Invalid symbol.")
         return symbol
 
@@ -92,8 +100,10 @@ class MarketDataClient:
 
     @staticmethod
     def _provider_symbol(symbol, market):
-        value = symbol.strip().upper()
-        is_otc_suffix = value.endswith("_OTC")
+        # Preserve provider capitalization (for example UKBrent). Only the
+        # OTC suffix is normalized to the SDK/provider's canonical spelling.
+        value = symbol.strip()
+        is_otc_suffix = value.lower().endswith("_otc")
         if market == "OTC":
             base = value[:-4] if is_otc_suffix else value
             return f"{base}_otc"
@@ -187,10 +197,13 @@ class MarketDataClient:
             raise MarketDataError("The pocket-option SDK is not installed.") from exc
 
         try:
-            asset = getattr(Asset, provider_symbol)
-        except AttributeError as exc:
+            # Asset is a dynamic StrEnum in pocket-option 0.4.0: its
+            # constructor deliberately accepts provider symbols not declared
+            # as static enum attributes (including #stocks and new OTC pairs).
+            asset = Asset(provider_symbol)
+        except (TypeError, ValueError) as exc:
             raise MarketDataError(
-                f"Pocket Option SDK does not support asset {provider_symbol}."
+                f"Pocket Option SDK cannot represent asset {provider_symbol}."
             ) from exc
 
         factory = self.client_factory or PocketOptionClient

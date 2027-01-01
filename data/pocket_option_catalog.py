@@ -100,21 +100,21 @@ class PocketOptionCatalog:
                 seen.add(symbol)
                 # Mirror MarketDataClient._provider_symbol exactly so the
                 # catalogue never offers a symbol its candle adapter rejects.
-                normalized_symbol = symbol.strip().upper()
-                if is_otc:
-                    base_symbol = (
-                        normalized_symbol[:-4]
-                        if normalized_symbol.endswith("_OTC")
-                        else normalized_symbol
-                    )
-                    provider_symbol = f"{base_symbol}_otc"
-                else:
-                    provider_symbol = normalized_symbol
+                # Keep provider capitalization intact (e.g. UKBrent). The
+                # SDK's Asset StrEnum dynamically represents unknown values;
+                # getattr(Asset, value) only checks static member names and
+                # incorrectly rejects valid dynamic symbols.
+                provider_symbol = symbol.strip()
+                if is_otc and not provider_symbol.lower().endswith("_otc"):
+                    provider_symbol = f"{provider_symbol}_otc"
                 try:
-                    getattr(Asset, provider_symbol)
-                    sdk_supported = True
-                except AttributeError:
+                    sdk_asset = Asset(provider_symbol)
+                    sdk_supported = str(sdk_asset) == provider_symbol
+                except (TypeError, ValueError):
                     sdk_supported = False
+                sdk_symbol_declared = any(
+                    member.value == provider_symbol for member in Asset
+                )
                 rows.append({
                     "symbol": symbol,
                     "name": str(item.label or symbol),
@@ -122,6 +122,7 @@ class PocketOptionCatalog:
                     "asset_type": asset_type,
                     "is_active": active,
                     "sdk_supported": sdk_supported,
+                    "sdk_symbol_declared": sdk_symbol_declared,
                     "payout_percent": payout,
                     "payout_verified": True,
                     "payout_source": "Pocket Option updateAssets metadata",

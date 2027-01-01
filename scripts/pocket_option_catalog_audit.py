@@ -33,7 +33,7 @@ def main():
     json_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
     fields = [
         "symbol", "name", "market", "asset_type", "is_active", "sdk_supported",
-        "payout_percent", "payout_verified", "payout_source",
+        "sdk_symbol_declared", "payout_percent", "payout_verified", "payout_source",
         "retrieved_at", "source_scheduled_at",
     ]
     with csv_path.open("w", newline="", encoding="utf-8") as handle:
