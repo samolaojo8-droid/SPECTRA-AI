@@ -53,10 +53,18 @@ jobs:
             --input-dir artifacts/source/candles \
             --output artifacts/corrected-baseline-backtest.json
 
-      - name: Upload corrected backtest report
+      - name: Run paired 1m versus 2m expiration comparison
+        run: |
+          python scripts/expiration_comparison.py \
+            --input-dir artifacts/source/candles \
+            --output artifacts/paired-expiration-comparison/report.json
+
+      - name: Upload backtest and expiration comparison reports
         uses: actions/upload-artifact@v4
         with:
-          name: spectra-corrected-baseline-backtest-${{ github.run_id }}
-          path: artifacts/corrected-baseline-backtest.json
+          name: spectra-expiration-comparison-${{ github.run_id }}
+          path: |
+            artifacts/corrected-baseline-backtest.json
+            artifacts/paired-expiration-comparison/report.json
           if-no-files-found: error
           retention-days: 30
