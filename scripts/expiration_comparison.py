@@ -75,13 +75,6 @@ def run_comparison(input_dir: Path) -> dict[str, Any]:
             asset_results.append(compare_history(payload))
         except (ValueError, json.JSONDecodeError) as exc:
             rejected.append({"file": path.name, "reason": str(exc)})
-    all_one = []
-    all_two = []
-    for asset in asset_results:
-        # Aggregate the paired per-asset outcomes, preserving the exact same
-        # eligible signal timestamps for both expiration horizons.
-        # Re-read each report's compact metrics by aggregating counts below.
-        pass
     def aggregate(key: str) -> dict[str, Any]:
         counts = {
             field: sum(row[key][field] for row in asset_results)
