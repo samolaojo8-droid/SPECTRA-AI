@@ -8,6 +8,14 @@ on:
         required: true
         default: "EURGBP_otc@OTC,AEDCNY_otc@OTC,#AAPL_otc@OTC,SOL-USD_otc@OTC"
         type: string
+      scope:
+        description: "Audit scope"
+        required: true
+        default: "full_catalogue"
+        type: choice
+        options:
+          - "full_catalogue"
+          - "specified_assets"
       candles:
         description: "Closed 1-minute candles requested per asset"
         required: true
@@ -24,7 +32,7 @@ permissions:
 jobs:
   history-diagnostic:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     env:
       PO_SESSION: ${{ secrets.PO_SESSION }}
       PO_UID: ${{ secrets.PO_UID }}
@@ -50,11 +58,19 @@ jobs:
 
       - name: Verify DEMO history through BinaryOptionsToolsV2
         run: |
-          python scripts/bov2_history_diagnostic.py \
-            --targets "$DIAGNOSTIC_TARGETS" \
-            --candles "$DIAGNOSTIC_CANDLES" \
-            --timeout 90 \
-            --output artifacts/bov2-history-diagnostic/report.json
+          if [ "${{ inputs.scope }}" = "full_catalogue" ]; then
+            python scripts/bov2_history_diagnostic.py \
+              --all-active-assets \
+              --candles "$DIAGNOSTIC_CANDLES" \
+              --timeout 60 \
+              --output artifacts/bov2-history-diagnostic/report.json
+          else
+            python scripts/bov2_history_diagnostic.py \
+              --targets "$DIAGNOSTIC_TARGETS" \
+              --candles "$DIAGNOSTIC_CANDLES" \
+              --timeout 60 \
+              --output artifacts/bov2-history-diagnostic/report.json
+          fi
 
       - name: Upload diagnostic report
         if: always()
