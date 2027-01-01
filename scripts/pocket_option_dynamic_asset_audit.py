@@ -68,11 +68,15 @@ async def run_audit(minimum_payout: int, timeout: float, candle_limit: int) -> d
                     and gaps.get("runs", 0) == 0
                     and gaps.get("missingBars", 0) == 0
                 ),
-                "status": "HISTORY_CONTIGUOUS" if (
-                    len(candles) >= candle_limit
-                    and gaps.get("runs", 0) == 0
-                    and gaps.get("missingBars", 0) == 0
-                ) else ("HISTORY_GAPPED" if candles else "NO_HISTORICAL_CANDLES"),
+                "status": (
+                    "HISTORY_GAPPED"
+                    if gaps.get("runs", 0) > 0 or gaps.get("missingBars", 0) > 0
+                    else "HISTORY_CONTIGUOUS"
+                    if len(candles) >= candle_limit
+                    else "INSUFFICIENT_HISTORY"
+                    if candles
+                    else "NO_HISTORICAL_CANDLES"
+                ),
             })
         except MarketDataError as exc:
             row["status"] = "REQUEST_FAILED"
@@ -85,6 +89,8 @@ async def run_audit(minimum_payout: int, timeout: float, candle_limit: int) -> d
             f"  {row['status']}: {row['candles_received']} candles; "
             f"gaps={row['missing_bars']}; eligible={row['signal_data_eligible']}"
         )
+        if index < len(candidates):
+            await asyncio.sleep(1)  # gentle pacing between provider requests
 
     return {
         "application": "SPECTRA-AI",
@@ -97,6 +103,9 @@ async def run_audit(minimum_payout: int, timeout: float, candle_limit: int) -> d
         "candidate_assets": len(candidates),
         "history_contiguous": sum(row["status"] == "HISTORY_CONTIGUOUS" for row in results),
         "history_gapped": sum(row["status"] == "HISTORY_GAPPED" for row in results),
+        "insufficient_history": sum(row["status"] == "INSUFFICIENT_HISTORY" for row in results),
+        "no_historical_candles": sum(row["status"] == "NO_HISTORICAL_CANDLES" for row in results),
+        "unexpected_errors": sum(row["status"] == "UNEXPECTED_ERROR" for row in results),
         "request_failed": sum(row["status"] == "REQUEST_FAILED" for row in results),
         "signal_data_eligible": sum(row["signal_data_eligible"] for row in results),
         "research_only": True,
@@ -140,6 +149,9 @@ def main() -> int:
     print(f"Candidates: {report['candidate_assets']}")
     print(f"Contiguous history: {report['history_contiguous']}")
     print(f"Gapped history: {report['history_gapped']}")
+    print(f"Insufficient history: {report['insufficient_history']}")
+    print(f"No historical candles: {report['no_historical_candles']}")
+    print(f"Unexpected errors: {report['unexpected_errors']}")
     print(f"Request failures: {report['request_failed']}")
     print(f"Signal-data eligible: {report['signal_data_eligible']}")
     print(f"JSON: {json_path}")
