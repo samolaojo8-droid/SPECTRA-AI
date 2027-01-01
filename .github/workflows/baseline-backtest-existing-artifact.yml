@@ -20,7 +20,7 @@ permissions:
 
 jobs:
   backtest:
-    name: Re-run baseline backtest on existing candles
+    name: Re-run baseline and research strategy experiments on existing candles
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -53,18 +53,25 @@ jobs:
             --input-dir artifacts/source/candles \
             --output artifacts/corrected-baseline-backtest.json
 
-      - name: Run paired 1m versus 2m expiration comparison
+      - name: Run paired 1m versus 2m baseline expiration comparison
         run: |
           python scripts/expiration_comparison.py \
             --input-dir artifacts/source/candles \
             --output artifacts/paired-expiration-comparison/report.json
 
-      - name: Upload backtest and expiration comparison reports
+      - name: Run isolated Trend-Pullback 1m, 2m and 3m experiment
+        run: |
+          python scripts/trend_pullback_backtest.py \
+            --input-dir artifacts/source/candles \
+            --output artifacts/trend-pullback/report.json
+
+      - name: Upload baseline and research strategy reports
         uses: actions/upload-artifact@v4
         with:
-          name: spectra-expiration-comparison-${{ github.run_id }}
+          name: spectra-strategy-comparison-${{ github.run_id }}
           path: |
             artifacts/corrected-baseline-backtest.json
             artifacts/paired-expiration-comparison/report.json
+            artifacts/trend-pullback/report.json
           if-no-files-found: error
           retention-days: 30
