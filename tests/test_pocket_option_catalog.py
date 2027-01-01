@@ -74,6 +74,17 @@ def test_unsupported_sdk_assets_are_never_offered():
 
 
 
+def test_dynamic_sdk_symbols_are_not_rejected_by_catalogue_filter():
+    catalog = sample_catalog()
+    catalog["assets"].append({
+        "symbol": "#AAPL_otc", "market": "OTC", "asset_type": "stock",
+        "is_active": True, "sdk_supported": True, "payout_percent": 92,
+        "payout_verified": True, "sdk_symbol_declared": False,
+    })
+    rows = filter_catalog(catalog, "OTC", 70, 100)
+    assert "#AAPL_otc" in [row["symbol"] for row in rows]
+
+
 def test_all_active_sdk_supported_asset_types_are_offered():
     catalog = sample_catalog()
     catalog["assets"].extend([
