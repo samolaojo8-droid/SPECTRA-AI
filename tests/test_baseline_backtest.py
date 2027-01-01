@@ -19,7 +19,7 @@ def make_history(count=130, trend=0.1):
 
 def test_backtest_rejects_gapped_history():
     payload = make_history()
-    payload["candles"][70]["time"] += 60
+    payload["candles"].pop(70)
     with pytest.raises(ValueError, match="Gapped"):
         validate_history(payload)
 
