@@ -400,7 +400,7 @@ async def button_handler(
         processing = await query.message.edit_text(
             "⚡ QUICK SCAN STARTED\n\n"
             "Scanning NORMAL + OTC...\n"
-            f"Minimum payout: {minimum_payout}% | Chart: 1m | Expiry: 1m\n"
+            "Payout: dynamic snapshot | Chart: 1m | Expiry: 1m\n"
             "DEMO • READ-ONLY"
         )
         try:
@@ -455,8 +455,7 @@ async def button_handler(
                 await processing.edit_text(
                     "⚡ QUICK SCAN COMPLETE\n\n"
                     f"{market_summary}{diagnostic_summary}{rejection_summary}\n\n"
-                    "No supported active assets with verified payout at or above "
-                    f"{minimum_payout}% were available.\nNo signal generated.",
+                    "No active SDK-compatible assets were available for analysis.\nNo signal generated.",
                     reply_markup=main_menu(),
                 )
                 return
@@ -495,9 +494,10 @@ async def button_handler(
                         expired += 1
                         continue
 
-                    current_matches = filter_catalog(
-                        current_catalog, candidate["market"], minimum_payout, 100
-                    )
+                    current_matches = [
+                        item for item in filter_catalog(current_catalog, candidate["market"], 0, 100)
+                        if item.get("payout_percent", 0) > 0
+                    ]
                     current_asset = next(
                         (item for item in current_matches
                          if item["symbol"] == candidate["symbol"]),
@@ -554,9 +554,8 @@ async def button_handler(
                         datetime.now(timezone.utc) - payout_time
                     ).total_seconds() <= 60
                     payout_matches_now = (
-                        filter_catalog(
-                            payout_catalog, candidate["market"], minimum_payout, 100
-                        )
+                        [item for item in filter_catalog(payout_catalog, candidate["market"], 0, 100)
+                         if item.get("payout_percent", 0) > 0]
                         if payout_fresh else []
                     )
                     verified_asset_now = next(
@@ -569,7 +568,7 @@ async def button_handler(
                     if not fresh_ok or not still_available:
                         await query.message.reply_text(
                             f"⏭ SKIPPED • {candidate['symbol']}\n"
-                            "Setup or payout changed. No signal."
+                            "Setup failed or current payout became unavailable. No signal."
                         )
                         expired += 1
                         continue
