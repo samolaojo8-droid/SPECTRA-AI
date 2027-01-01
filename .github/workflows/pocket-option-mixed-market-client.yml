@@ -1,0 +1,245 @@
+name: Pocket Option DEMO Mixed-Market Client Diagnostic
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "Observation time per scenario (5 or 8 minutes)"
+        required: true
+        default: "5"
+        type: choice
+        options:
+          - "5"
+          - "8"
+
+permissions:
+  contents: read
+
+# Run only when the NORMAL forex market is open. This diagnostic uses the
+# same DEMO session sequentially and never sends trading/order events.
+jobs:
+  compare-client-layouts:
+    name: Compare single, dual, and mixed subscriptions
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install production-matching SDK versions
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pocket-option==0.4.0" "python-engineio==4.16.1" "python-socketio==5.20.0"
+          python -m pip check
+          python - <<'PY'
+          import importlib.metadata as metadata
+          for package in ("pocket-option", "python-socketio", "python-engineio", "aiohttp"):
+              print(f"{package}: {metadata.version(package)}")
+          PY
+
+      - name: Run three read-only DEMO scenarios
+        env:
+          PO_SESSION: ${{ secrets.PO_SESSION }}
+          PO_UID: ${{ secrets.PO_UID }}
+          PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+          DURATION_MINUTES: ${{ inputs.duration_minutes }}
+        run: |
+          python - <<'PY'
+          import asyncio
+          import json
+          import os
+          import time
+          from dataclasses import dataclass, field
+
+          from pocket_option import PocketOptionClient
+          from pocket_option.constants import Regions
+          from pocket_option.models import Asset, AuthorizationData
+
+          SESSION = os.environ.get("PO_SESSION", "").strip()
+          UID = os.environ.get("PO_UID", "").strip()
+          IS_DEMO = os.environ.get("PO_IS_DEMO", "").strip()
+          DURATION = int(os.environ.get("DURATION_MINUTES", "5"))
+
+          if not SESSION or not UID.isdigit():
+              raise RuntimeError("PO_SESSION or numeric PO_UID is missing.")
+          if IS_DEMO != "1":
+              raise RuntimeError("Safety check failed: PO_IS_DEMO must equal 1.")
+          if DURATION not in (5, 8):
+              raise RuntimeError("Duration must be 5 or 8 minutes.")
+
+          AUTH = AuthorizationData.model_validate({
+              "session": SESSION,
+              "isDemo": 1,
+              "uid": int(UID),
+              "platform": 2,
+              "isFastHistory": True,
+              "isOptimized": True,
+          })
+          ASSETS = {
+              "NORMAL": ("EURUSD", Asset.EURUSD),
+              "OTC": ("EURUSD_otc", Asset.EURUSD_otc),
+          }
+
+          @dataclass
+          class ClientStats:
+              label: str
+              expected_assets: list
+              connected: bool = False
+              authenticated: bool = False
+              ticks: dict = field(default_factory=dict)
+              disconnects: int = 0
+              startup_error_type: str | None = None
+
+          async def run_scenario(name, client_specs):
+              loop = asyncio.get_running_loop()
+              background_errors = []
+              previous_handler = loop.get_exception_handler()
+
+              def safe_exception_handler(_loop, context):
+                  error = context.get("exception")
+                  background_errors.append(
+                      type(error).__name__ if error is not None else "UnspecifiedAsyncioError"
+                  )
+
+              loop.set_exception_handler(safe_exception_handler)
+              clients = []
+              records = []
+
+              async def start_one(label, expected_assets):
+                  client = PocketOptionClient(
+                      reconnection=False,
+                      logger=False,
+                      socketio_logger=False,
+                      engineio_logger=False,
+                      handle_sigint=False,
+                  )
+                  record = ClientStats(
+                      label=label,
+                      expected_assets=list(expected_assets),
+                      ticks={asset_name: 0 for asset_name, _ in expected_assets},
+                  )
+                  clients.append(client)
+                  records.append(record)
+                  authenticated = asyncio.Event()
+
+                  async def on_connect():
+                      record.connected = True
+                      await client.emit.auth(AUTH)
+
+                  async def on_auth(_data):
+                      for _market, (asset_name, asset) in expected_assets.items():
+                          await client.emit.subscribe_to_asset(asset)
+                      record.authenticated = True
+                      authenticated.set()
+
+                  async def on_prices(items):
+                      if not isinstance(items, (list, tuple)):
+                          items = [items]
+                      for item in items:
+                          asset = getattr(item, "asset", None)
+                          asset = getattr(asset, "value", asset)
+                          asset_name = str(asset)
+                          if asset_name in record.ticks:
+                              record.ticks[asset_name] += 1
+
+                  async def on_disconnect(*_args):
+                      record.disconnects += 1
+
+                  client.on.connect(on_connect)
+                  client.on.success_auth(on_auth)
+                  client.on.update_close_value(on_prices)
+                  client.on.disconnect(on_disconnect)
+
+                  try:
+                      await asyncio.wait_for(client.connect(Regions.DEMO), timeout=45)
+                      await asyncio.wait_for(authenticated.wait(), timeout=45)
+                  except Exception as exc:
+                      record.startup_error_type = type(exc).__name__
+
+              started = time.monotonic()
+              try:
+                  print(f"SCENARIO START: {name}; observation={DURATION} minutes")
+                  await asyncio.gather(
+                      *(start_one(label, specs) for label, specs in client_specs)
+                  )
+                  await asyncio.sleep(DURATION * 60)
+              finally:
+                  async def close_client(client):
+                      close = getattr(client, "shutdown", None) or client.disconnect
+                      try:
+                          await asyncio.wait_for(close(), timeout=12)
+                      except Exception as exc:
+                          background_errors.append(f"cleanup:{type(exc).__name__}")
+
+                  await asyncio.gather(
+                      *(close_client(client) for client in clients),
+                      return_exceptions=True,
+                  )
+                  loop.set_exception_handler(previous_handler)
+
+              report = {
+                  "scenario": name,
+                  "duration_seconds": round(time.monotonic() - started, 1),
+                  "clients": [
+                      {
+                          "label": record.label,
+                          "subscribed_assets": [
+                              asset_name for asset_name, _asset in record.expected_assets
+                          ],
+                          "connected": record.connected,
+                          "authenticated": record.authenticated,
+                          "matching_tick_updates": record.ticks,
+                          "disconnect_events": record.disconnects,
+                          "startup_error_type": record.startup_error_type,
+                      }
+                      for record in records
+                  ],
+                  "background_asyncio_exception_types": background_errors,
+              }
+              print("SCENARIO RESULT:")
+              print(json.dumps(report, indent=2))
+
+              if not records or any(
+                  not record.authenticated
+                  or any(count == 0 for count in record.ticks.values())
+                  for record in records
+              ):
+                  raise RuntimeError(
+                      f"{name} failed authentication or did not receive ticks for every subscribed asset."
+                  )
+              return report
+
+          async def main():
+              reports = []
+
+              # A: One client, one NORMAL subscription.
+              reports.append(await run_scenario(
+                  "A_single_client_NORMAL_only",
+                  [("normal-client", {"NORMAL": ASSETS["NORMAL"]})],
+              ))
+
+              # B: Two clients sharing the same DEMO session, as production does today.
+              reports.append(await run_scenario(
+                  "B_two_clients_NORMAL_and_OTC",
+                  [
+                      ("normal-client", {"NORMAL": ASSETS["NORMAL"]}),
+                      ("otc-client", {"OTC": ASSETS["OTC"]}),
+                  ],
+              ))
+
+              # C: One authenticated client subscribes to both market variants.
+              reports.append(await run_scenario(
+                  "C_single_client_mixed_NORMAL_and_OTC",
+                  [("mixed-client", ASSETS)],
+              ))
+
+              print("FINAL COMPARISON:")
+              print(json.dumps({"reports": reports}, indent=2))
+
+          asyncio.run(main())
+          PY
