@@ -67,3 +67,79 @@ def test_signal_confirmation_never_uses_unclosed_future_candles():
     for signal in signals:
         assert signal["fractal_confirmed_at"] == signal["signal_time"]
         assert signal["pullback_index"] == signal["signal_index"] - 2
+
+
+
+def test_engineered_confirmed_fractal_signal_is_non_vacuous_and_uses_closed_bars():
+    import numpy as np
+
+    # Deterministically generate a reproducible OHLC path that contains a
+    # valid fixed-rule candidate. This tests the actual signal path, not just
+    # the metadata emitted by an empty signal list.
+    np.random.seed(42)
+    selected = None
+    for _ in range(14):
+        drift = np.random.choice([0.005, -0.005, 0.0])
+        steps = np.random.normal(drift, 0.08, 150)
+        closes = 100 + np.cumsum(steps)
+        opens = np.r_[closes[0], closes[:-1]]
+        highs = np.maximum(opens, closes) + np.random.uniform(0.01, 0.12, 150)
+        lows = np.minimum(opens, closes) - np.random.uniform(0.01, 0.12, 150)
+        rows = [
+            {
+                "timestamp": 1_700_000_040 + i * 60,
+                "open": float(opens[i]),
+                "high": float(highs[i]),
+                "low": float(lows[i]),
+                "close": float(closes[i]),
+            }
+            for i in range(150)
+        ]
+        payload = {
+            "symbol": "ENGINEERED_otc",
+            "market": "OTC",
+            "timeframe": "1m",
+            "candles": rows,
+        }
+        signals = calculate_signals(validate_history(payload))
+        if signals:
+            selected = (rows, signals)
+            break
+
+    assert selected is not None, "The deterministic fixture must produce a candidate."
+    rows, signals = selected
+    signal = signals[0]
+    i = signal["signal_index"]
+    j = signal["pullback_index"]
+    assert signal["fractal_confirmed_at"] == rows[i]["timestamp"]
+    assert j == i - 2
+
+    # The fractal is confirmed by the pullback candle's two completed right
+    # neighbours, with the signal candle itself being the second right bar.
+    if signal["direction"] == "BUY":
+        assert rows[j]["low"] < rows[j - 2]["low"]
+        assert rows[j]["low"] < rows[j - 1]["low"]
+        assert rows[j]["low"] < rows[j + 1]["low"]
+        assert rows[j]["low"] < rows[j + 2]["low"]
+    else:
+        assert rows[j]["high"] > rows[j - 2]["high"]
+        assert rows[j]["high"] > rows[j - 1]["high"]
+        assert rows[j]["high"] > rows[j + 1]["high"]
+        assert rows[j]["high"] > rows[j + 2]["high"]
+
+    # Mutating candles strictly after the signal candle must not change
+    # whether that already-confirmed signal exists or its direction.
+    mutated = [dict(row) for row in rows]
+    for k in range(i + 1, len(mutated)):
+        mutated[k]["open"] *= 1.5
+        mutated[k]["high"] *= 1.5
+        mutated[k]["low"] *= 1.5
+        mutated[k]["close"] *= 1.5
+    original_at_i = [s for s in signals if s["signal_index"] == i]
+    mutated_signals = calculate_signals(validate_history({
+        **payload, "candles": mutated
+    }))
+    mutated_at_i = [s for s in mutated_signals if s["signal_index"] == i]
+    assert [(s["direction"], s["pullback_index"]) for s in mutated_at_i] == [
+        (s["direction"], s["pullback_index"]) for s in original_at_i
+    ]
