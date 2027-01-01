@@ -29,15 +29,20 @@ def validate_history(payload: dict[str, Any]) -> list[dict[str, Any]]:
     candles = payload.get("candles")
     if not isinstance(candles, list) or len(candles) < WARMUP_CANDLES + 2:
         raise ValueError("At least 102 candles are required for warmup and forward outcomes.")
-    required = ("time", "open", "high", "low", "close")
+    required = ("open", "high", "low", "close")
     normalized = []
     for row in candles:
-        if not isinstance(row, dict) or any(key not in row for key in required):
+        if not isinstance(row, dict):
+            raise ValueError("Candle is missing required fields.")
+        # Pocket Option/BOV2 exports use timestamp; internal stores use time.
+        timestamp_key = "time" if "time" in row else "timestamp"
+        if timestamp_key not in row or any(key not in row for key in required):
             raise ValueError("Candle is missing required fields.")
         item = {}
-        for key in required:
+        for key in ("time", *required):
+            source_key = timestamp_key if key == "time" else key
             try:
-                value = float(row[key])
+                value = float(row[source_key])
             except (TypeError, ValueError, OverflowError) as exc:
                 raise ValueError("Candle contains a non-numeric field.") from exc
             if not math.isfinite(value):
