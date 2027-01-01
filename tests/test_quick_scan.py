@@ -11,7 +11,7 @@ def asset(symbol, market="NORMAL", payout=85):
         "market": market,
         "asset_type": "currency",
         "is_active": True,
-        "sdk_supported": True,
+        "sdk_model_compatible": True,
         "payout_percent": payout,
         "payout_verified": True,
     }
@@ -185,7 +185,7 @@ def test_quick_scan_reports_catalogue_and_analysis_rejection_reasons():
         "assets": [
             asset("EURUSD", "NORMAL", 90),
             {**asset("GBPUSD", "NORMAL", 90), "is_active": False},
-            {**asset("USDJPY", "NORMAL", 90), "sdk_supported": False},
+            {**asset("USDJPY", "NORMAL", 90), "sdk_model_compatible": False},
             {**asset("AUDUSD", "NORMAL", 60)},
             asset("EURUSD_otc", "OTC", 92),
         ]
@@ -204,12 +204,12 @@ def test_quick_scan_reports_catalogue_and_analysis_rejection_reasons():
     otc = result["market_stats"]["OTC"]
     assert normal["catalogue"] == 4
     assert normal["active"] == 3
-    assert normal["supported"] == 3
+    assert normal["model_compatible"] == 3
     assert normal["eligible"] == 1
     assert normal["scanned"] == 1
     assert normal["strategy_rejections"] == 1
     assert normal["rejected_inactive"] == 1
-    assert normal["rejected_unsupported"] == 1
+    assert normal["rejected_model_incompatible"] == 1
     assert normal["rejected_payout_below_minimum"] == 1
     assert otc["catalogue"] == 1
     assert otc["analysis_errors"] == 1
