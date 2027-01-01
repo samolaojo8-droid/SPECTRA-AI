@@ -2,17 +2,6 @@ name: Pocket Option DEMO Dynamic Asset History Audit
 
 on:
   workflow_dispatch:
-    inputs:
-      minimum_payout:
-        description: Minimum verified payout percentage
-        required: true
-        default: "70"
-        type: choice
-        options:
-          - "70"
-          - "60"
-          - "50"
-          - "0"
 
 permissions:
   contents: read
@@ -43,12 +32,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
-      - name: Audit active DEMO asset historical data
+      - name: Audit active DEMO assets and expanded history
         run: |
           python scripts/pocket_option_dynamic_asset_audit.py \
-            --minimum-payout "${{ inputs.minimum_payout }}" \
             --timeout 10 \
-            --candles 60 \
+            --candles 500 \
             --output-dir artifacts/dynamic-asset-audit
 
       - name: Upload audit reports
