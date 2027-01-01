@@ -1,6 +1,10 @@
+import asyncio
+
 import pytest
 
-from scripts.bov2_history_diagnostic import assess_candles, build_bov2_ssid, parse_targets
+from scripts.bov2_history_diagnostic import (
+    assess_candles, build_bov2_ssid, fetch_paginated_candles, parse_targets,
+)
 
 
 def test_parse_default_style_targets_and_preserve_provider_case():
@@ -9,9 +13,7 @@ def test_parse_default_style_targets_and_preserve_provider_case():
     ]
 
 
-@pytest.mark.parametrize("value", [
-    "EURUSD@OTC", "EURUSD_otc@NORMAL", "EUR/USD@OTC", "EURUSD@BAD", ""
-])
+@pytest.mark.parametrize("value", ["EURUSD@OTC", "EURUSD_otc@NORMAL", "EUR/USD@OTC", "EURUSD@BAD", ""])
 def test_reject_invalid_market_symbol_pairs(value):
     with pytest.raises(ValueError):
         parse_targets(value)
@@ -57,18 +59,13 @@ def test_empty_history_is_distinct_from_insufficient_history():
 
 def test_build_bov2_ssid_from_raw_session_and_uid():
     import json
-
     ssid = build_bov2_ssid("session-token-value", "123456")
     assert ssid.startswith('42["auth",')
     payload = json.loads(ssid[2:])
     assert payload[0] == "auth"
     assert payload[1] == {
-        "session": "session-token-value",
-        "isDemo": 1,
-        "uid": 123456,
-        "platform": 2,
-        "isFastHistory": True,
-        "isOptimized": True,
+        "session": "session-token-value", "isDemo": 1, "uid": 123456,
+        "platform": 2, "isFastHistory": True, "isOptimized": True,
     }
 
 
@@ -82,3 +79,34 @@ def test_build_bov2_ssid_rejects_missing_or_invalid_uid():
         build_bov2_ssid("session-token-value", "")
     with pytest.raises(ValueError, match="PO_UID"):
         build_bov2_ssid("session-token-value", "abc")
+
+
+class FakeHistoryClient:
+    def __init__(self):
+        self.calls = []
+
+    async def get_server_time(self):
+        return 1_700_000_040 + 500 * 60
+
+    async def get_candles_advanced(self, symbol, period, *, offset, time):
+        self.calls.append((symbol, period, offset, time))
+        # Return the requested page as 140 minute bars, with 2-bar overlap.
+        start = time - offset + 60
+        return [{"time": start + i * 60} for i in range(140)]
+
+
+def test_advanced_history_walks_back_with_overlapping_pages_and_deduplicates():
+    client = FakeHistoryClient()
+    rows = asyncio.run(fetch_paginated_candles(client, "EURGBP_otc", 500, 10))
+    assert len(client.calls) == 4
+    assert all(call[1] == 60 and call[2] == 140 * 60 for call in client.calls)
+    assert client.calls[1][3] == client.calls[0][3] - 138 * 60
+    assert len(rows) == 500
+    assert len({row["time"] for row in rows}) == 500
+    assert rows == sorted(rows, key=lambda row: row["time"])
+
+
+def test_advanced_history_rejects_invalid_page_configuration():
+    with pytest.raises(ValueError):
+        asyncio.run(fetch_paginated_candles(FakeHistoryClient(), "EURGBP_otc", 500, 10,
+                                            page_candles=2, overlap=2))
