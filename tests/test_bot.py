@@ -240,7 +240,7 @@ def test_quick_scan_button_reports_no_qualified_setup(monkeypatch):
     scan.assert_awaited_once()
     catalog_client.fetch.assert_awaited_once()
     final_message = processing_message.edit_text.await_args.args[0]
-    assert "No supported active assets" in final_message
+    assert "No active SDK-compatible assets" in final_message
     assert "No signal generated" in final_message
 
 
