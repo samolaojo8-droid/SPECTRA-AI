@@ -6,8 +6,16 @@ import json
 import math
 from pathlib import Path
 from typing import Any
+import sys
 
 import pandas as pd
+
+# Running ``python scripts/<name>.py`` places the scripts directory at
+# sys.path[0], not the repository root. Add the root so project packages
+# (including ``engine``) resolve in GitHub Actions and direct CLI execution.
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from engine.indicators import IndicatorEngine
 from engine.strategy import StrategyEngine
