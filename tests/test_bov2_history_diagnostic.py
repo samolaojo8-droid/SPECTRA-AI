@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.bov2_history_diagnostic import assess_candles, parse_targets
+from scripts.bov2_history_diagnostic import assess_candles, build_bov2_ssid, parse_targets
 
 
 def test_parse_default_style_targets_and_preserve_provider_case():
@@ -53,3 +53,32 @@ def test_assess_duplicate_or_unaligned_timestamps_as_invalid():
 
 def test_empty_history_is_distinct_from_insufficient_history():
     assert assess_candles([], 500)["status"] == "NO_HISTORICAL_CANDLES"
+
+
+def test_build_bov2_ssid_from_raw_session_and_uid():
+    import json
+
+    ssid = build_bov2_ssid("session-token-value", "123456")
+    assert ssid.startswith('42["auth",')
+    payload = json.loads(ssid[2:])
+    assert payload[0] == "auth"
+    assert payload[1] == {
+        "session": "session-token-value",
+        "isDemo": 1,
+        "uid": 123456,
+        "platform": 2,
+        "isFastHistory": True,
+        "isOptimized": True,
+    }
+
+
+def test_build_bov2_ssid_does_not_double_wrap_full_packet():
+    full = '42["auth",{"session":"session-token-value","uid":123456,"isDemo":1}]'
+    assert build_bov2_ssid(full, "") == full
+
+
+def test_build_bov2_ssid_rejects_missing_or_invalid_uid():
+    with pytest.raises(ValueError, match="PO_UID"):
+        build_bov2_ssid("session-token-value", "")
+    with pytest.raises(ValueError, match="PO_UID"):
+        build_bov2_ssid("session-token-value", "abc")

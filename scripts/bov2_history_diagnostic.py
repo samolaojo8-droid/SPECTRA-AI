@@ -50,6 +50,31 @@ def parse_targets(value: str) -> list[tuple[str, str]]:
     return targets
 
 
+def build_bov2_ssid(session: str, uid: str) -> str:
+    """Build the Socket.IO auth envelope BOV2 requires from stored secrets.
+
+    SPECTRA stores PO_SESSION as the raw session token (the existing
+    pocket-option SDK receives it separately from PO_UID). BOV2 expects the
+    complete 42["auth", {...}] Socket.IO packet instead.
+    """
+    session = session.strip()
+    uid = uid.strip()
+    if session.startswith("42["):
+        # Already a complete provider auth packet; do not double-wrap it.
+        return session
+    if not uid.isdigit() or int(uid) <= 0:
+        raise ValueError("PO_UID must be configured as a positive numeric user ID.")
+    auth = {
+        "session": session,
+        "isDemo": 1,
+        "uid": int(uid),
+        "platform": 2,
+        "isFastHistory": True,
+        "isOptimized": True,
+    }
+    return '42["auth",' + json.dumps(auth, separators=(",", ":")) + "]"
+
+
 def assess_candles(rows, requested: int, timeframe_seconds: int = 60) -> dict:
     if not isinstance(rows, (list, tuple)):
         return {"status": "INVALID_HISTORY", "candles_received": 0,
@@ -109,18 +134,23 @@ def assess_candles(rows, requested: int, timeframe_seconds: int = 60) -> dict:
 
 async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
     session = os.getenv("PO_SESSION", "").strip()
+    uid = os.getenv("PO_UID", "").strip()
     demo_flag = os.getenv("PO_IS_DEMO", "").strip()
     if not session:
         raise RuntimeError("PO_SESSION is not configured.")
     if demo_flag != "1":
         raise RuntimeError("Refusing diagnostic: PO_IS_DEMO must equal 1.")
+    try:
+        bov2_ssid = build_bov2_ssid(session, uid)
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from exc
 
     try:
         from BinaryOptionsToolsV2 import PocketOptionAsync
     except ImportError as exc:
         raise RuntimeError("BinaryOptionsToolsV2 is not installed.") from exc
 
-    client = PocketOptionAsync(session)
+    client = PocketOptionAsync(bov2_ssid)
     results = []
     try:
         await asyncio.wait_for(client.wait_for_assets(timeout=min(timeout, 60)), timeout=timeout)
