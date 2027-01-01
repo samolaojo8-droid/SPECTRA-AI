@@ -30,8 +30,19 @@ def test_backtest_requires_minimum_history():
 
 
 def test_backtest_uses_next_bar_open_and_close_for_outcome():
-    payload = make_history(130, trend=0.1)
+    rows = []
+    for index in range(130):
+        close = 100 + 0.04 * index + 0.5 * __import__("math").sin(index * 0.25)
+        rows.append({
+            "time": 1_700_000_040 + index * 60,
+            "open": close - 0.03,
+            "high": close + 0.12,
+            "low": close - 0.12,
+            "close": close,
+        })
+    payload = {"symbol": "TEST_otc", "market": "OTC", "timeframe": "1m", "candles": rows}
     result = evaluate_history(payload)
+    assert result["signals"] > 0
     assert result["timeframe"] == "1m"
     assert result["expiration_seconds"] == 60
     assert result["payout_used"] is False
