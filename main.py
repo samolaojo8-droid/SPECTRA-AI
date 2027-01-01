@@ -504,7 +504,7 @@ async def button_handler(
                     if current_asset is None:
                         await query.message.reply_text(
                             f"⏭ {candidate['symbol']} skipped: asset is inactive or payout "
-                            "current payout is unverified or zero."
+                            "its current payout is unverified or zero."
                         )
                         expired += 1
                         continue
@@ -571,7 +571,7 @@ async def button_handler(
                         ]
                         failed_text = ", ".join(sorted(failed_checks)) or "overall qualification"
                         await query.message.reply_text(
-                            f"⏭ SKIPPED • {candidate['symbol']}\\n"
+                            f"⏭ SKIPPED • {candidate['symbol']}\n"
                             f"Fresh setup no longer qualifies (score: {fresh.get('score', 'unknown')}; "
                             f"failed: {failed_text}). No signal."
                         )
@@ -585,7 +585,7 @@ async def button_handler(
                             else "asset is inactive or its current payout is unverified or zero"
                         )
                         await query.message.reply_text(
-                            f"⏭ SKIPPED • {candidate['symbol']}\\n"
+                            f"⏭ SKIPPED • {candidate['symbol']}\n"
                             f"Current payout check failed: {payout_reason}. No signal."
                         )
                         expired += 1
@@ -605,7 +605,7 @@ async def button_handler(
                         ).get_latest(candidate["symbol"], candidate["market"])
                     except PriceQuoteError as exc:
                         await query.message.reply_text(
-                            f"⏭ SKIPPED • {candidate['symbol']}\\n"
+                            f"⏭ SKIPPED • {candidate['symbol']}\n"
                             f"Live quote verification failed: {exc} No signal."
                         )
                         expired += 1
