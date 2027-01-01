@@ -18,7 +18,7 @@ def test_reject_invalid_market_symbol_pairs(value):
 
 
 def test_assess_500_contiguous_candles_as_eligible():
-    rows = [{"time": 1_700_000_000 + index * 60} for index in range(500)]
+    rows = [{"time": 1_700_000_040 + index * 60} for index in range(500)]
     result = assess_candles(rows, 500)
     assert result["status"] == "HISTORY_CONTIGUOUS"
     assert result["candles_received"] == 500
@@ -28,15 +28,15 @@ def test_assess_500_contiguous_candles_as_eligible():
 
 
 def test_assess_short_history_as_insufficient():
-    rows = [{"time": 1_700_000_000 + index * 60} for index in range(150)]
+    rows = [{"time": 1_700_000_040 + index * 60} for index in range(150)]
     result = assess_candles(rows, 500)
     assert result["status"] == "INSUFFICIENT_HISTORY"
     assert result["signal_data_eligible"] is False
 
 
 def test_assess_gapped_history_as_ineligible():
-    rows = [{"time": 1_700_000_000 + index * 60} for index in range(499)]
-    rows.append({"time": 1_700_000_000 + 501 * 60})
+    rows = [{"time": 1_700_000_040 + index * 60} for index in range(499)]
+    rows.append({"time": 1_700_000_040 + 501 * 60})
     result = assess_candles(rows, 500)
     assert result["status"] == "HISTORY_GAPPED"
     assert result["gap_runs"] == 1
