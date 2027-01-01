@@ -1,145 +1,112 @@
-"""Read-only cross-market QUICK SCAN for qualified four-component setups."""
+"""Read-only cross-market scan using dynamic payout snapshots and strict confluence."""
 from __future__ import annotations
 
 import asyncio
-import os
 from typing import Any, Awaitable, Callable
 
-from data.pocket_option_catalog import filter_catalog
-
-
-REQUIRED_CHECKS = {
-    "ema20",
-    "ema50",
-    "rsi14",
-    "williams_fractals",
-}
-
-
-def quick_scan_min_payout() -> int:
-    """Return the configured minimum payout (default 70%)."""
-    raw = os.getenv("QUICK_SCAN_MIN_PAYOUT", "70")
-    try:
-        value = int(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("QUICK_SCAN_MIN_PAYOUT must be an integer from 0 to 100.") from exc
-    if not 0 <= value <= 100:
-        raise ValueError("QUICK_SCAN_MIN_PAYOUT must be between 0 and 100.")
-    return value
+REQUIRED_CHECKS = {"ema20", "ema50", "rsi14", "williams_fractals"}
 
 
 async def run_quick_scan(
     catalog: dict[str, Any],
     analysis_runner: Callable[..., Awaitable[dict[str, Any]]],
     *,
-    minimum_payout: int = 70,
+    minimum_payout: int | None = None,
     max_assets: int | None = None,
     concurrency: int = 4,
 ) -> dict[str, Any]:
-    """Analyse payout-qualified NORMAL and OTC assets; never relax strategy rules.
+    """Analyse every active SDK-compatible asset; payout is context, not a filter.
 
-    Candidates are ranked by verified payout only after all four baseline
-    components qualify. A payout ranking is not a prediction of win probability.
+    minimum_payout is retained as a backwards-compatible argument but is
+    intentionally ignored. A payout snapshot can change at any time and must
+    never permanently remove an asset from the research universe.
     """
-    if isinstance(minimum_payout, bool) or not isinstance(minimum_payout, int) or not 0 <= minimum_payout <= 100:
-        raise ValueError("minimum_payout must be an integer from 0 to 100.")
-    if max_assets is not None and (isinstance(max_assets, bool) or not isinstance(max_assets, int) or max_assets < 1):
+    if max_assets is not None and (
+        isinstance(max_assets, bool) or not isinstance(max_assets, int) or max_assets < 1
+    ):
         raise ValueError("max_assets must be None or a positive integer.")
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError("concurrency must be a positive integer.")
 
-    # Reserve a quota for each market so a high-payout NORMAL catalogue
-    # cannot crowd every OTC asset (or vice versa) out of the scan.
-    selected = []
-    assets_available = 0
     raw_assets = catalog.get("assets")
     if not isinstance(raw_assets, list):
         raise ValueError("Catalogue has no valid assets list.")
-    market_stats = {
+
+    stats = {
         market: {
-            "catalogue": 0,
-            "active": 0,
-            "model_compatible": 0,
-            "eligible": 0,
-            "scanned": 0,
-            "qualified": 0,
-            "rejected_inactive": 0,
-            "rejected_model_incompatible": 0,
-            "rejected_payout_unverified": 0,
-            "rejected_payout_below_minimum": 0,
-            "analysis_errors": 0,
-            "strategy_rejections": 0,
+            "catalogue": 0, "active": 0, "model_compatible": 0,
+            "eligible": 0, "scanned": 0, "qualified": 0,
+            "rejected_inactive": 0, "rejected_model_incompatible": 0,
+            "payout_verified": 0, "payout_unverified": 0,
+            "analysis_errors": 0, "strategy_rejections": 0,
         }
         for market in ("NORMAL", "OTC")
     }
+
+    candidates = []
     for row in raw_assets:
         if not isinstance(row, dict):
             continue
         market = str(row.get("market", "")).strip().upper()
-        if market not in market_stats:
+        if market not in stats:
             continue
-        stats = market_stats[market]
-        stats["catalogue"] += 1
-        if row.get("is_active") is True:
-            stats["active"] += 1
+        item_stats = stats[market]
+        item_stats["catalogue"] += 1
+        if row.get("is_active") is not True:
+            item_stats["rejected_inactive"] += 1
+            continue
+        item_stats["active"] += 1
+        if row.get("sdk_model_compatible") is not True:
+            item_stats["rejected_model_incompatible"] += 1
+            continue
+        item_stats["model_compatible"] += 1
+        if row.get("payout_verified") is True:
+            item_stats["payout_verified"] += 1
         else:
-            stats["rejected_inactive"] += 1
-        if row.get("sdk_model_compatible") is True:
-            stats["model_compatible"] += 1
-        else:
-            stats["rejected_model_incompatible"] += 1
-        if row.get("payout_verified") is not True:
-            stats["rejected_payout_unverified"] += 1
-        elif (
-            isinstance(row.get("payout_percent"), int)
-            and not isinstance(row.get("payout_percent"), bool)
-            and row["payout_percent"] < minimum_payout
-        ):
-            stats["rejected_payout_below_minimum"] += 1
+            item_stats["payout_unverified"] += 1
+        candidates.append(dict(row))
 
+    # Deterministic, payout-neutral ordering prevents high-payout assets from
+    # monopolising scan capacity when max_assets is configured.
+    candidates.sort(key=lambda item: (item["market"], item["symbol"]))
+    for market in stats:
+        market_candidates = [item for item in candidates if item["market"] == market]
+        stats[market]["eligible"] = len(market_candidates)
+        selected_market = market_candidates if max_assets is None else market_candidates[:max_assets]
+        stats[market]["scanned"] = len(selected_market)
+
+    selected = []
     for market in ("NORMAL", "OTC"):
-        market_assets = filter_catalog(catalog, market, minimum_payout, 100)
-        market_assets.sort(
-            key=lambda item: (-item["payout_percent"], item["symbol"])
-        )
-        market_stats[market]["eligible"] = len(market_assets)
-        assets_available += len(market_assets)
-        market_selected = market_assets if max_assets is None else market_assets[:max_assets]
-        market_stats[market]["scanned"] = len(market_selected)
-        selected.extend(market_selected)
+        market_candidates = [item for item in candidates if item["market"] == market]
+        selected.extend(market_candidates if max_assets is None else market_candidates[:max_assets])
 
-    selected.sort(
-        key=lambda item: (-item["payout_percent"], item["market"], item["symbol"])
-    )
     semaphore = asyncio.Semaphore(concurrency)
 
     async def evaluate(asset: dict[str, Any]) -> dict[str, Any]:
+        market = asset["market"]
+        payout = asset.get("payout_percent") if asset.get("payout_verified") is True else None
+        common = {
+            "symbol": asset["symbol"],
+            "market": market,
+            "payout_percent": payout,
+            "payout_verified": asset.get("payout_verified") is True,
+            "payout_snapshot_at": asset.get("retrieved_at") or catalog.get("retrieved_at"),
+        }
         async with semaphore:
             try:
-                result = await analysis_runner(
-                    symbol=asset["symbol"],
-                    market=asset["market"],
-                )
+                result = await analysis_runner(symbol=asset["symbol"], market=market)
             except Exception as exc:
-                market_stats[asset["market"]]["analysis_errors"] += 1
+                stats[market]["analysis_errors"] += 1
                 return {
-                    "symbol": asset["symbol"],
-                    "market": asset["market"],
-                    "payout_percent": asset["payout_percent"],
-                    "qualified": False,
-                    "rejection_reason": "analysis_error",
-                    "error": type(exc).__name__,
+                    **common, "qualified": False, "signal": "WAIT",
+                    "rejection_reason": "analysis_error", "error": type(exc).__name__,
                 }
 
-        strategy = result.get("strategy") or {}
-        checks = strategy.get("checks") or {}
+        checks = (result.get("strategy") or {}).get("checks") or {}
         all_checks_passed = (
             set(checks) == REQUIRED_CHECKS
-            and all(
-                isinstance(checks.get(name), dict)
-                and checks[name].get("passed") is True
-                for name in REQUIRED_CHECKS
-            )
+            and all(isinstance(checks.get(name), dict) and checks[name].get("passed") is True
+                    for name in REQUIRED_CHECKS)
         )
         qualified = (
             result.get("status") == "SUCCESS"
@@ -149,17 +116,14 @@ async def run_quick_scan(
             and result.get("score") == 100
             and all_checks_passed
         )
+        if not qualified:
+            stats[market]["strategy_rejections"] += 1
         failed_checks = [
             name for name in REQUIRED_CHECKS
-            if not isinstance(checks.get(name), dict)
-            or checks[name].get("passed") is not True
+            if not isinstance(checks.get(name), dict) or checks[name].get("passed") is not True
         ]
-        if not qualified:
-            market_stats[asset["market"]]["strategy_rejections"] += 1
         return {
-            "symbol": asset["symbol"],
-            "market": asset["market"],
-            "payout_percent": asset["payout_percent"],
+            **common,
             "signal": result.get("signal") if qualified else "WAIT",
             "score": result.get("score", 0),
             "qualified": qualified,
@@ -171,22 +135,16 @@ async def run_quick_scan(
 
     results = await asyncio.gather(*(evaluate(asset) for asset in selected))
     qualified = [item for item in results if item["qualified"]]
-    qualified.sort(
-        key=lambda item: (
-            -item["payout_percent"],
-            item["market"],
-            item["symbol"],
-        )
-    )
+    qualified.sort(key=lambda item: (item["market"], item["symbol"]))
     for item in qualified:
-        market_stats[item["market"]]["qualified"] += 1
+        stats[item["market"]]["qualified"] += 1
 
     return {
-        "assets_available": assets_available,
+        "assets_available": len(candidates),
         "assets_scanned": len(selected),
-        "assets_skipped_by_limit": max(0, assets_available - len(selected)),
-        "market_stats": market_stats,
-        "minimum_payout": minimum_payout,
+        "assets_skipped_by_limit": len(candidates) - len(selected),
+        "market_stats": stats,
+        "payout_policy": "dynamic_snapshot_context_only_no_fixed_asset_threshold",
         "qualified_count": len(qualified),
         "qualified": qualified,
         "results": results,
