@@ -94,3 +94,41 @@ def test_dynamic_asset_audit_does_not_mark_gapped_data_eligible(monkeypatch):
     assert report["signal_data_eligible"] == 0
     assert report["assets"][0]["status"] == "HISTORY_GAPPED"
     assert report["assets"][0]["signal_data_eligible"] is False
+
+
+
+def test_dynamic_asset_audit_distinguishes_short_history_from_gaps(monkeypatch):
+    class FakeCatalog:
+        def __init__(self, timeout=45):
+            pass
+
+        async def fetch(self):
+            return {
+                "assets": [{
+                    "symbol": "EURUSD_otc", "name": "EUR/USD OTC", "market": "OTC",
+                    "asset_type": "currency", "is_active": True,
+                    "payout_verified": True, "payout_percent": 90,
+                }]
+            }
+
+    class FakeMarketDataClient:
+        def __init__(self, timeout):
+            pass
+
+        async def get_candles(self, **kwargs):
+            return {
+                "status": "SUCCESS",
+                "provider_symbol": "EURUSD_otc",
+                "candles": [{"time": index} for index in range(30)],
+                "gaps": {"runs": 0, "missingBars": 0},
+            }
+
+    monkeypatch.setattr(audit, "PocketOptionCatalog", FakeCatalog)
+    monkeypatch.setattr(audit, "MarketDataClient", FakeMarketDataClient)
+
+    report = asyncio.run(audit.run_audit(70, 10, 60))
+
+    assert report["insufficient_history"] == 1
+    assert report["history_gapped"] == 0
+    assert report["signal_data_eligible"] == 0
+    assert report["assets"][0]["status"] == "INSUFFICIENT_HISTORY"
