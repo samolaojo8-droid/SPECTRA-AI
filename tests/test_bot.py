@@ -251,7 +251,7 @@ def _quick_scan_asset(symbol, market="NORMAL", payout=85):
         "market": market,
         "asset_type": "currency",
         "is_active": True,
-        "sdk_supported": True,
+        "sdk_model_compatible": True,
         "payout_percent": payout,
         "payout_verified": True,
     }
