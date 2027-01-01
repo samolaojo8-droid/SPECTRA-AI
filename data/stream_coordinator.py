@@ -266,6 +266,8 @@ class StreamCoordinator:
             "last_tick_at": getattr(self.stream, "last_tick_at", None),
             "rejected_ticks": getattr(self.stream, "rejected_ticks", 0),
             "partial_candles_discarded": getattr(self.stream, "partial_candles_discarded", 0),
+            "last_disconnect_reason": getattr(self.stream, "last_disconnect_reason", None),
+            "last_connection_duration_seconds": getattr(self.stream, "last_connection_duration_seconds", None),
             "symbols": list(self.symbols),
             "received_events": self.received_events,
             "received_candles": self.received_candles,
