@@ -427,21 +427,19 @@ async def button_handler(
                 f"• {otc.get('qualified', 0)} qualified"
             )
             diagnostic_summary = (
-                "\n\nCATALOGUE DIAGNOSTICS\n"
+                "\\n\\nCATALOGUE DIAGNOSTICS\\n"
                 f"NORMAL: {normal.get('catalogue', 0)} listed | "
-                f"{normal.get('active', 0)} active | {normal.get('supported', 0)} SDK-supported\n"
-                f"  Rejected: inactive {normal.get('rejected_inactive', 0)}, "
-                f"unsupported {normal.get('rejected_unsupported', 0)}, "
-                f"type {normal.get('rejected_type', 0)}, "
-                f"unverified payout {normal.get('rejected_payout_unverified', 0)}, "
-                f"below minimum {normal.get('rejected_payout_below_minimum', 0)}\n"
+                f"{normal.get('active', 0)} active | {normal.get('model_compatible', 0)} SDK-compatible\\n"
+                f"  Research scan excludes: inactive {normal.get('rejected_inactive', 0)}, "
+                f"SDK-incompatible {normal.get('rejected_model_incompatible', 0)}\\n"
+                f"  Payout snapshots: verified {normal.get('payout_verified', 0)}, "
+                f"unverified {normal.get('payout_unverified', 0)}\\n"
                 f"OTC: {otc.get('catalogue', 0)} listed | "
-                f"{otc.get('active', 0)} active | {otc.get('supported', 0)} SDK-supported\n"
-                f"  Rejected: inactive {otc.get('rejected_inactive', 0)}, "
-                f"unsupported {otc.get('rejected_unsupported', 0)}, "
-                f"type {otc.get('rejected_type', 0)}, "
-                f"unverified payout {otc.get('rejected_payout_unverified', 0)}, "
-                f"below minimum {otc.get('rejected_payout_below_minimum', 0)}"
+                f"{otc.get('active', 0)} active | {otc.get('model_compatible', 0)} SDK-compatible\\n"
+                f"  Research scan excludes: inactive {otc.get('rejected_inactive', 0)}, "
+                f"SDK-incompatible {otc.get('rejected_model_incompatible', 0)}\\n"
+                f"  Payout snapshots: verified {otc.get('payout_verified', 0)}, "
+                f"unverified {otc.get('payout_unverified', 0)}"
             )
             rejection_summary = (
                 "\n\nANALYSIS RESULTS\n"
@@ -506,7 +504,7 @@ async def button_handler(
                     if current_asset is None:
                         await query.message.reply_text(
                             f"⏭ {candidate['symbol']} skipped: asset is inactive or payout "
-                            "is below the configured minimum."
+                            "has no verified positive current payout."
                         )
                         expired += 1
                         continue
