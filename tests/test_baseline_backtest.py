@@ -61,3 +61,11 @@ def test_backtest_reports_pushes_separately_from_win_rate():
     result = evaluate_history(payload)
     assert result["wins"] + result["losses"] + result["pushes"] == result["signals"]
     assert result["win_rate_excluding_pushes_percent"] is None or 0 <= result["win_rate_excluding_pushes_percent"] <= 100
+
+def test_backtest_accepts_provider_timestamp_field():
+    payload = make_history(130)
+    for row in payload["candles"]:
+        row["timestamp"] = row.pop("time")
+    normalized = validate_history(payload)
+    assert len(normalized) == 130
+    assert normalized[0]["time"] == 1_700_000_040
