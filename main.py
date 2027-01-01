@@ -427,17 +427,17 @@ async def button_handler(
                 f"• {otc.get('qualified', 0)} qualified"
             )
             diagnostic_summary = (
-                "\\n\\nCATALOGUE DIAGNOSTICS\\n"
+                "\n\nCATALOGUE DIAGNOSTICS\n"
                 f"NORMAL: {normal.get('catalogue', 0)} listed | "
-                f"{normal.get('active', 0)} active | {normal.get('model_compatible', 0)} SDK-compatible\\n"
+                f"{normal.get('active', 0)} active | {normal.get('model_compatible', 0)} SDK-compatible\n"
                 f"  Research scan excludes: inactive {normal.get('rejected_inactive', 0)}, "
-                f"SDK-incompatible {normal.get('rejected_model_incompatible', 0)}\\n"
+                f"SDK-incompatible {normal.get('rejected_model_incompatible', 0)}\n"
                 f"  Payout snapshots: verified {normal.get('payout_verified', 0)}, "
-                f"unverified {normal.get('payout_unverified', 0)}\\n"
+                f"unverified {normal.get('payout_unverified', 0)}\n"
                 f"OTC: {otc.get('catalogue', 0)} listed | "
-                f"{otc.get('active', 0)} active | {otc.get('model_compatible', 0)} SDK-compatible\\n"
+                f"{otc.get('active', 0)} active | {otc.get('model_compatible', 0)} SDK-compatible\n"
                 f"  Research scan excludes: inactive {otc.get('rejected_inactive', 0)}, "
-                f"SDK-incompatible {otc.get('rejected_model_incompatible', 0)}\\n"
+                f"SDK-incompatible {otc.get('rejected_model_incompatible', 0)}\n"
                 f"  Payout snapshots: verified {otc.get('payout_verified', 0)}, "
                 f"unverified {otc.get('payout_unverified', 0)}"
             )
@@ -615,7 +615,7 @@ async def button_handler(
                     history_repository = context.application.bot_data.get("signal_history_repository")
                     if history_repository is None:
                         await query.message.reply_text(
-                            f"⏭ SKIPPED • {candidate['symbol']}\\nSignal history storage is unavailable. No signal was issued."
+                            f"⏭ SKIPPED • {candidate['symbol']}\nSignal history storage is unavailable. No signal was issued."
                         )
                         expired += 1
                         continue
