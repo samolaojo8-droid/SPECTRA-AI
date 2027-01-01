@@ -65,12 +65,24 @@ def validate_history(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return normalized
 
 
-def evaluate_history(payload: dict[str, Any]) -> dict[str, Any]:
+def evaluate_history(
+    payload: dict[str, Any],
+    expiration_seconds: int = 60,
+    comparison_horizon_seconds: int | None = None,
+) -> dict[str, Any]:
+    if expiration_seconds not in {60, 120}:
+        raise ValueError("Expiration must be 60 or 120 seconds.")
+    if comparison_horizon_seconds is not None and comparison_horizon_seconds not in {60, 120}:
+        raise ValueError("Comparison horizon must be 60 or 120 seconds.")
     candles = validate_history(payload)
+    expiration_bars = expiration_seconds // 60
+    horizon_bars = (comparison_horizon_seconds or expiration_seconds) // 60
+    if horizon_bars < expiration_bars:
+        raise ValueError("Comparison horizon cannot be shorter than expiration.")
     symbol = str(payload.get("symbol") or "UNKNOWN")
     market = str(payload.get("market") or "UNKNOWN").upper()
     records = []
-    for signal_index in range(WARMUP_CANDLES - 1, len(candles) - 1):
+    for signal_index in range(WARMUP_CANDLES - 1, len(candles) - horizon_bars):
         # Only candles through signal_index are visible to the signal engine.
         visible = candles[: signal_index + 1]
         indicators = IndicatorEngine.analyze(visible)
@@ -79,10 +91,11 @@ def evaluate_history(payload: dict[str, Any]) -> dict[str, Any]:
             continue
 
         # Model a signal after the completed bar, entry at the next bar open,
-        # and one-minute expiry at that entry bar's close. No intrabar peeking.
+        # and expiry at the close of the selected 1m/2m horizon. No intrabar peeking.
         entry_bar = candles[signal_index + 1]
+        expiry_bar = candles[signal_index + expiration_bars]
         entry_price = float(entry_bar["open"])
-        expiry_price = float(entry_bar["close"])
+        expiry_price = float(expiry_bar["close"])
         if strategy["signal"] == "BUY":
             outcome = "WIN" if expiry_price > entry_price else "LOSS" if expiry_price < entry_price else "PUSH"
         else:
@@ -90,7 +103,7 @@ def evaluate_history(payload: dict[str, Any]) -> dict[str, Any]:
         records.append({
             "signal_time": candles[signal_index]["time"],
             "entry_time": entry_bar["time"],
-            "expiry_time": entry_bar["time"] + 60,
+            "expiry_time": entry_bar["time"] + expiration_seconds,
             "direction": strategy["signal"],
             "entry_price": entry_price,
             "expiry_price": expiry_price,
@@ -105,7 +118,7 @@ def evaluate_history(payload: dict[str, Any]) -> dict[str, Any]:
         "symbol": symbol,
         "market": market,
         "timeframe": "1m",
-        "expiration_seconds": 60,
+        "expiration_seconds": expiration_seconds,
         "history_candles": len(candles),
         "warmup_candles": WARMUP_CANDLES,
         "signals": len(records),
@@ -122,12 +135,16 @@ def evaluate_history(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def run_directory(input_dir: Path) -> dict[str, Any]:
+def run_directory(
+    input_dir: Path,
+    expiration_seconds: int = 60,
+    comparison_horizon_seconds: int | None = None,
+) -> dict[str, Any]:
     results = []
     for path in sorted(input_dir.glob("*.json")):
         payload = json.loads(path.read_text(encoding="utf-8"))
         try:
-            results.append(evaluate_history(payload))
+            results.append(evaluate_history(payload, expiration_seconds, comparison_horizon_seconds))
         except ValueError as exc:
             results.append({"file": path.name, "status": "REJECTED", "reason": str(exc)})
     valid = [row for row in results if "signals" in row]
@@ -140,7 +157,7 @@ def run_directory(input_dir: Path) -> dict[str, Any]:
         "method": "rolling_prefix_no_lookahead_next_bar_open_to_close",
         "strategy": "EMA20_EMA50_RSI14_CONFIRMED_WILLIAMS_FRACTALS",
         "timeframe": "1m",
-        "expiration_seconds": 60,
+        "expiration_seconds": expiration_seconds,
         "assets_processed": len(valid),
         "assets_rejected": len(results) - len(valid),
         "total_signals": sum(row["signals"] for row in valid),
@@ -161,8 +178,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", required=True)
     parser.add_argument("--output", default="artifacts/baseline-backtest/report.json")
+    parser.add_argument("--expiration-seconds", type=int, choices=(60, 120), default=60)
+    parser.add_argument("--comparison-horizon-seconds", type=int, choices=(60, 120))
     args = parser.parse_args()
-    report = run_directory(Path(args.input_dir))
+    report = run_directory(Path(args.input_dir), args.expiration_seconds, args.comparison_horizon_seconds)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")
