@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import os
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 import re
@@ -182,7 +183,8 @@ def targets_from_catalog(catalog: dict) -> list[tuple[str, str]]:
 
 
 async def run_diagnostic(targets, candle_limit: int, timeout: float,
-                         catalogue: dict | None = None) -> dict:
+                         catalogue: dict | None = None,
+                         export_candles_dir: str | None = None) -> dict:
     session, uid = os.getenv("PO_SESSION", "").strip(), os.getenv("PO_UID", "").strip()
     if not session:
         raise RuntimeError("PO_SESSION is not configured.")
@@ -226,6 +228,19 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float,
                     timeout=timeout * 5,
                 )
                 row.update(assess_candles(candles, candle_limit))
+                if export_candles_dir and row["signal_data_eligible"]:
+                    export_dir = Path(export_candles_dir)
+                    export_dir.mkdir(parents=True, exist_ok=True)
+                    identity = hashlib.sha256(f"{market}:{symbol}".encode("utf-8")).hexdigest()[:16]
+                    candle_path = export_dir / f"{identity}.json"
+                    candle_payload = {
+                        "symbol": symbol, "market": market, "timeframe": "1m",
+                        "source": "Pocket Option DEMO via BinaryOptionsToolsV2",
+                        "history_method": "time_anchored_advanced_pages",
+                        "candles": candles,
+                    }
+                    candle_path.write_text(json.dumps(candle_payload, separators=(",", ":")), encoding="utf-8")
+                    row["candle_file"] = str(candle_path)
             except asyncio.TimeoutError:
                 row.update({"status": "REQUEST_TIMEOUT", "error": "TimeoutError"})
             except Exception as exc:
@@ -260,7 +275,8 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float,
         "request_failures": statuses.count("REQUEST_FAILED"),
         "signal_data_eligible": sum(item["signal_data_eligible"] for item in results),
         "assets": results, "research_only": True, "trading_enabled": False,
-        "orders_placed": False, "raw_prices_recorded": False,
+        "orders_placed": False, "raw_prices_recorded": bool(export_candles_dir),
+        "candle_export_directory": export_candles_dir,
         "credentials_recorded": False,
     }
 
@@ -274,6 +290,8 @@ def main() -> int:
     parser.add_argument("--all-active-assets", action="store_true",
                         help="Discover every active SDK-model-compatible asset from a fresh DEMO catalogue; payout is not a filter.")
     parser.add_argument("--output", default="artifacts/bov2-history-diagnostic/report.json")
+    parser.add_argument("--export-candles", default=None,
+                        help="Optional directory for raw OHLC JSON exports of contiguous eligible histories.")
     args = parser.parse_args()
     if not 60 <= args.candles <= 500:
         parser.error("--candles must be between 60 and 500.")
@@ -286,9 +304,9 @@ def main() -> int:
             targets = targets_from_catalog(catalogue)
             print(f"Fresh DEMO catalogue: {len(catalogue.get('assets', []))} assets; "
                   f"{len(targets)} active SDK-model-compatible candidates; payout-neutral.")
-            return await run_diagnostic(targets, args.candles, args.timeout, catalogue)
+            return await run_diagnostic(targets, args.candles, args.timeout, catalogue, args.export_candles)
         targets = parse_targets(args.targets)
-        return await run_diagnostic(targets, args.candles, args.timeout)
+        return await run_diagnostic(targets, args.candles, args.timeout, export_candles_dir=args.export_candles)
 
     try:
         report = asyncio.run(execute())
