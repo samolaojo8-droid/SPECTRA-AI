@@ -1,0 +1,65 @@
+name: Pocket Option DEMO BOV2 Historical Candle Diagnostic
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Comma-separated SYMBOL@OTC or SYMBOL@NORMAL targets"
+        required: true
+        default: "EURGBP_otc@OTC,AEDCNY_otc@OTC,#AAPL_otc@OTC,SOL-USD_otc@OTC"
+        type: string
+      candles:
+        description: "Closed 1-minute candles requested per asset"
+        required: true
+        default: "500"
+        type: choice
+        options:
+          - "150"
+          - "300"
+          - "500"
+
+permissions:
+  contents: read
+
+jobs:
+  history-diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+      DIAGNOSTIC_TARGETS: ${{ inputs.targets }}
+      DIAGNOSTIC_CANDLES: ${{ inputs.candles }}
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/binaryoptionstoolsv2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Verify DEMO history through BinaryOptionsToolsV2
+        run: |
+          python scripts/bov2_history_diagnostic.py \
+            --targets "$DIAGNOSTIC_TARGETS" \
+            --candles "$DIAGNOSTIC_CANDLES" \
+            --timeout 90 \
+            --output artifacts/bov2-history-diagnostic/report.json
+
+      - name: Upload diagnostic report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-bov2-history-diagnostic-${{ github.run_id }}
+          path: artifacts/bov2-history-diagnostic/
+          if-no-files-found: warn
+          retention-days: 30
