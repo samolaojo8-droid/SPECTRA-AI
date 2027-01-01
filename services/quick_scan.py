@@ -59,12 +59,12 @@ async def run_quick_scan(
         market: {
             "catalogue": 0,
             "active": 0,
-            "supported": 0,
+            "model_compatible": 0,
             "eligible": 0,
             "scanned": 0,
             "qualified": 0,
             "rejected_inactive": 0,
-            "rejected_unsupported": 0,
+            "rejected_model_incompatible": 0,
             "rejected_payout_unverified": 0,
             "rejected_payout_below_minimum": 0,
             "analysis_errors": 0,
@@ -84,10 +84,10 @@ async def run_quick_scan(
             stats["active"] += 1
         else:
             stats["rejected_inactive"] += 1
-        if row.get("sdk_supported") is True:
-            stats["supported"] += 1
+        if row.get("sdk_model_compatible") is True:
+            stats["model_compatible"] += 1
         else:
-            stats["rejected_unsupported"] += 1
+            stats["rejected_model_incompatible"] += 1
         if row.get("payout_verified") is not True:
             stats["rejected_payout_unverified"] += 1
         elif (

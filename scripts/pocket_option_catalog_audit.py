@@ -32,7 +32,7 @@ def main():
 
     json_path.write_text(json.dumps(catalog, indent=2), encoding="utf-8")
     fields = [
-        "symbol", "name", "market", "asset_type", "is_active", "sdk_supported",
+        "symbol", "name", "market", "asset_type", "is_active", "sdk_model_compatible",
         "sdk_symbol_declared", "payout_percent", "payout_verified", "payout_source",
         "retrieved_at", "source_scheduled_at",
     ]
@@ -46,8 +46,9 @@ def main():
     print(f"Assets: {catalog['summary']['total_assets']}")
     print(f"NORMAL: {catalog['summary']['normal_assets']}")
     print(f"OTC: {catalog['summary']['otc_assets']}")
-    print(f"SDK-supported assets: {catalog['summary']['sdk_supported_assets']}")
-    print(f"Active SDK-supported assets: {sum(row['is_active'] and row['sdk_supported'] for row in catalog['assets'])}")
+    print(f"SDK model-compatible assets: {catalog['summary']['sdk_model_compatible_assets']}")
+    print(f"Statically declared SDK symbols: {catalog['summary']['sdk_declared_assets']}")
+    print(f"Active model-compatible assets: {sum(row['is_active'] and row['sdk_model_compatible'] for row in catalog['assets'])}")
     print(f"Verified payouts: {catalog['summary']['assets_with_verified_payout']}")
     print(f"JSON: {json_path}")
     print(f"CSV: {csv_path}")

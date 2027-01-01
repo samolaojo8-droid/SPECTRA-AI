@@ -109,9 +109,9 @@ class PocketOptionCatalog:
                     provider_symbol = f"{provider_symbol}_otc"
                 try:
                     sdk_asset = Asset(provider_symbol)
-                    sdk_supported = str(sdk_asset) == provider_symbol
+                    sdk_model_compatible = str(sdk_asset) == provider_symbol
                 except (TypeError, ValueError):
-                    sdk_supported = False
+                    sdk_model_compatible = False
                 sdk_symbol_declared = any(
                     member.value == provider_symbol for member in Asset
                 )
@@ -121,7 +121,7 @@ class PocketOptionCatalog:
                     "market": "OTC" if is_otc else "NORMAL",
                     "asset_type": asset_type,
                     "is_active": active,
-                    "sdk_supported": sdk_supported,
+                    "sdk_model_compatible": sdk_model_compatible,
                     "sdk_symbol_declared": sdk_symbol_declared,
                     "payout_percent": payout,
                     "payout_verified": True,
@@ -144,7 +144,8 @@ class PocketOptionCatalog:
                 "otc_assets": sum(row["market"] == "OTC" for row in rows),
                 "assets_with_verified_payout": sum(row["payout_verified"] for row in rows),
                 "active_assets": sum(row["is_active"] for row in rows),
-                "sdk_supported_assets": sum(row["sdk_supported"] for row in rows),
+                "sdk_model_compatible_assets": sum(row["sdk_model_compatible"] for row in rows),
+                "sdk_declared_assets": sum(row["sdk_symbol_declared"] for row in rows),
             },
             "research_only": True,
             "trading_enabled": False,
@@ -176,7 +177,7 @@ def filter_catalog(catalog: dict, market: str, minimum: int, maximum: int) -> li
         if isinstance(asset, dict)
         and asset.get("market") == market
         and asset.get("is_active") is True
-        and asset.get("sdk_supported") is True
+        and asset.get("sdk_model_compatible") is True
         and asset.get("payout_verified") is True
         and payout_matches(asset.get("payout_percent"), minimum, maximum)
     ]
