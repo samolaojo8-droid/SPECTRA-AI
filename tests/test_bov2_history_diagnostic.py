@@ -1,0 +1,55 @@
+import pytest
+
+from scripts.bov2_history_diagnostic import assess_candles, parse_targets
+
+
+def test_parse_default_style_targets_and_preserve_provider_case():
+    assert parse_targets("EURGBP_otc@OTC,UKBrent_otc@OTC,#AAPL_otc@OTC") == [
+        ("EURGBP_otc", "OTC"), ("UKBrent_otc", "OTC"), ("#AAPL_otc", "OTC")
+    ]
+
+
+@pytest.mark.parametrize("value", [
+    "EURUSD@OTC", "EURUSD_otc@NORMAL", "EUR/USD@OTC", "EURUSD@BAD", ""
+])
+def test_reject_invalid_market_symbol_pairs(value):
+    with pytest.raises(ValueError):
+        parse_targets(value)
+
+
+def test_assess_500_contiguous_candles_as_eligible():
+    rows = [{"time": 1_700_000_040 + index * 60} for index in range(500)]
+    result = assess_candles(rows, 500)
+    assert result["status"] == "HISTORY_CONTIGUOUS"
+    assert result["candles_received"] == 500
+    assert result["gap_runs"] == 0
+    assert result["missing_bars"] == 0
+    assert result["signal_data_eligible"] is True
+
+
+def test_assess_short_history_as_insufficient():
+    rows = [{"time": 1_700_000_040 + index * 60} for index in range(150)]
+    result = assess_candles(rows, 500)
+    assert result["status"] == "INSUFFICIENT_HISTORY"
+    assert result["signal_data_eligible"] is False
+
+
+def test_assess_gapped_history_as_ineligible():
+    rows = [{"time": 1_700_000_040 + index * 60} for index in range(499)]
+    rows.append({"time": 1_700_000_040 + 501 * 60})
+    result = assess_candles(rows, 500)
+    assert result["status"] == "HISTORY_GAPPED"
+    assert result["gap_runs"] == 1
+    assert result["missing_bars"] == 2
+    assert result["signal_data_eligible"] is False
+
+
+def test_assess_duplicate_or_unaligned_timestamps_as_invalid():
+    duplicate = [{"time": 1_700_000_040}, {"time": 1_700_000_040}]
+    unaligned = [{"time": 1_700_000_041}]
+    assert assess_candles(duplicate, 2)["status"] == "INVALID_HISTORY"
+    assert assess_candles(unaligned, 1)["status"] == "INVALID_HISTORY"
+
+
+def test_empty_history_is_distinct_from_insufficient_history():
+    assert assess_candles([], 500)["status"] == "NO_HISTORICAL_CANDLES"
