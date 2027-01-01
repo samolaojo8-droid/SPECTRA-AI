@@ -65,7 +65,6 @@ async def run_quick_scan(
             "qualified": 0,
             "rejected_inactive": 0,
             "rejected_unsupported": 0,
-            "rejected_type": 0,
             "rejected_payout_unverified": 0,
             "rejected_payout_below_minimum": 0,
             "analysis_errors": 0,
@@ -89,8 +88,6 @@ async def run_quick_scan(
             stats["supported"] += 1
         else:
             stats["rejected_unsupported"] += 1
-        if row.get("asset_type") not in {"currency", "commodity"}:
-            stats["rejected_type"] += 1
         if row.get("payout_verified") is not True:
             stats["rejected_payout_unverified"] += 1
         elif (
