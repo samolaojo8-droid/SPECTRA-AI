@@ -59,25 +59,15 @@ jobs:
       - name: Verify DEMO history through BinaryOptionsToolsV2
         run: |
           if [ "${{ inputs.scope }}" = "full_catalogue" ]; then
-            python scripts/bov2_history_diagnostic.py \
-              --all-active-assets \
-              --candles "$DIAGNOSTIC_CANDLES" \
-              --timeout 60 \
-              --output artifacts/bov2-history-diagnostic/report.json \\\n              --export-candles artifacts/bov2-history-diagnostic/candles
+            python scripts/bov2_history_diagnostic.py --all-active-assets --candles "$DIAGNOSTIC_CANDLES" --timeout 60 --output artifacts/bov2-history-diagnostic/report.json --export-candles artifacts/bov2-history-diagnostic/candles
           else
-            python scripts/bov2_history_diagnostic.py \
-              --targets "$DIAGNOSTIC_TARGETS" \
-              --candles "$DIAGNOSTIC_CANDLES" \
-              --timeout 60 \
-              --output artifacts/bov2-history-diagnostic/report.json
+            python scripts/bov2_history_diagnostic.py --targets "$DIAGNOSTIC_TARGETS" --candles "$DIAGNOSTIC_CANDLES" --timeout 60 --output artifacts/bov2-history-diagnostic/report.json --export-candles artifacts/bov2-history-diagnostic/candles
           fi
 
       - name: Backtest unchanged four-component baseline
         if: success()
         run: |
-          python scripts/baseline_backtest.py \\
-            --input-dir artifacts/bov2-history-diagnostic/candles \\
-            --output artifacts/bov2-history-diagnostic/baseline-backtest.json
+          python scripts/baseline_backtest.py --input-dir artifacts/bov2-history-diagnostic/candles --output artifacts/bov2-history-diagnostic/baseline-backtest.json
 
       - name: Upload diagnostic report
         if: always()
