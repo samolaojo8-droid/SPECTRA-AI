@@ -27,6 +27,7 @@ jobs:
     timeout-minutes: 20
     env:
       PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
       PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
       DIAGNOSTIC_TARGETS: ${{ inputs.targets }}
       DIAGNOSTIC_CANDLES: ${{ inputs.candles }}
