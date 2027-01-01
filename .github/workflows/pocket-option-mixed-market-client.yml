@@ -141,7 +141,12 @@ jobs:
                       if not isinstance(items, (list, tuple)):
                           items = [items]
                       for item in items:
-                          asset = getattr(item, "asset", None)
+                          # pocket-option 0.4.0 delivers updateStream items as
+                          # dictionaries (not Pydantic objects).
+                          if isinstance(item, dict):
+                              asset = item.get("asset")
+                          else:
+                              asset = getattr(item, "asset", None)
                           asset = getattr(asset, "value", asset)
                           asset_name = str(asset)
                           if asset_name in record.ticks:
@@ -189,7 +194,8 @@ jobs:
                       {
                           "label": record.label,
                           "subscribed_assets": [
-                              asset_name for asset_name, _asset in record.expected_assets
+                              asset_name
+                              for _market, (asset_name, _asset) in record.expected_assets
                           ],
                           "connected": record.connected,
                           "authenticated": record.authenticated,
