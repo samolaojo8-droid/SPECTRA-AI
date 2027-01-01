@@ -128,7 +128,7 @@ def test_targets_from_catalogue_includes_all_active_model_compatible_assets_with
          "sdk_model_compatible": False},
     ]}
     assert targets_from_catalog(catalogue) == [
-        ("#AAPL_otc", "OTC"), ("EURGBP_otc", "OTC"), ("UKBrent", "NORMAL")
+        ("UKBrent", "NORMAL"), ("#AAPL_otc", "OTC"), ("EURGBP_otc", "OTC")
     ]
 
 
