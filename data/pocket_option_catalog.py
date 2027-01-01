@@ -174,7 +174,6 @@ def filter_catalog(catalog: dict, market: str, minimum: int, maximum: int) -> li
         dict(asset) for asset in assets
         if isinstance(asset, dict)
         and asset.get("market") == market
-        and asset.get("asset_type") in {"currency", "commodity"}
         and asset.get("is_active") is True
         and asset.get("sdk_supported") is True
         and asset.get("payout_verified") is True
