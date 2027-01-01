@@ -1,0 +1,61 @@
+name: Pocket Option DEMO Dynamic Asset History Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      minimum_payout:
+        description: Minimum verified payout percentage
+        required: true
+        default: "70"
+        type: choice
+        options:
+          - "70"
+          - "60"
+          - "50"
+          - "0"
+
+permissions:
+  contents: read
+
+jobs:
+  history-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PO_SESSION: ${{ secrets.PO_SESSION }}
+      PO_UID: ${{ secrets.PO_UID }}
+      PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/binaryoptionstoolsv2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Audit active DEMO asset historical data
+        run: |
+          python scripts/pocket_option_dynamic_asset_audit.py \
+            --minimum-payout "${{ inputs.minimum_payout }}" \
+            --timeout 10 \
+            --candles 60 \
+            --output-dir artifacts/dynamic-asset-audit
+
+      - name: Upload audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-dynamic-asset-history-audit-${{ github.run_id }}
+          path: artifacts/dynamic-asset-audit/
+          if-no-files-found: warn
+          retention-days: 30
