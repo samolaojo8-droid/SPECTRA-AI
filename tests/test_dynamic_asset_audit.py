@@ -1,0 +1,96 @@
+import asyncio
+
+from scripts import pocket_option_dynamic_asset_audit as audit
+
+
+def test_dynamic_asset_audit_checks_active_verified_assets_and_reports_data(monkeypatch):
+    class FakeCatalog:
+        def __init__(self, timeout=45):
+            assert timeout == 45
+
+        async def fetch(self):
+            return {
+                "assets": [
+                    {
+                        "symbol": "#AAPL_otc", "name": "Apple OTC", "market": "OTC",
+                        "asset_type": "stock", "is_active": True,
+                        "payout_verified": True, "payout_percent": 92,
+                        "sdk_symbol_declared": False,
+                    },
+                    {
+                        "symbol": "EURUSD", "name": "EUR/USD", "market": "NORMAL",
+                        "asset_type": "currency", "is_active": False,
+                        "payout_verified": True, "payout_percent": 95,
+                    },
+                    {
+                        "symbol": "BTCUSD", "name": "Bitcoin", "market": "NORMAL",
+                        "asset_type": "cryptocurrency", "is_active": True,
+                        "payout_verified": True, "payout_percent": 50,
+                    },
+                ]
+            }
+
+    class FakeMarketDataClient:
+        def __init__(self, timeout):
+            assert timeout == 8
+
+        async def get_candles(self, **kwargs):
+            assert kwargs["symbol"] == "#AAPL_otc"
+            assert kwargs["market"] == "OTC"
+            assert kwargs["timeframe"] == "1m"
+            assert kwargs["limit"] == 60
+            return {
+                "status": "SUCCESS",
+                "provider_symbol": "#AAPL_otc",
+                "candles": [{"time": index} for index in range(60)],
+                "gaps": {"runs": 0, "missingBars": 0},
+            }
+
+    monkeypatch.setattr(audit, "PocketOptionCatalog", FakeCatalog)
+    monkeypatch.setattr(audit, "MarketDataClient", FakeMarketDataClient)
+
+    report = asyncio.run(audit.run_audit(70, 8, 60))
+
+    assert report["candidate_assets"] == 1
+    assert report["history_contiguous"] == 1
+    assert report["signal_data_eligible"] == 1
+    assert report["trading_enabled"] is False
+    assert report["orders_placed"] is False
+    assert report["assets"][0]["symbol"] == "#AAPL_otc"
+
+
+def test_dynamic_asset_audit_does_not_mark_gapped_data_eligible(monkeypatch):
+    class FakeCatalog:
+        def __init__(self, timeout=45):
+            pass
+
+        async def fetch(self):
+            return {
+                "assets": [{
+                    "symbol": "SOL-USD_otc", "name": "Solana OTC", "market": "OTC",
+                    "asset_type": "cryptocurrency", "is_active": True,
+                    "payout_verified": True, "payout_percent": 85,
+                }]
+            }
+
+    class FakeMarketDataClient:
+        def __init__(self, timeout):
+            pass
+
+        async def get_candles(self, **kwargs):
+            return {
+                "status": "SUCCESS",
+                "provider_symbol": "SOL-USD_otc",
+                "candles": [{"time": index} for index in range(60)],
+                "gaps": {"runs": 1, "missingBars": 2},
+            }
+
+    monkeypatch.setattr(audit, "PocketOptionCatalog", FakeCatalog)
+    monkeypatch.setattr(audit, "MarketDataClient", FakeMarketDataClient)
+
+    report = asyncio.run(audit.run_audit(70, 10, 60))
+
+    assert report["history_gapped"] == 1
+    assert report["signal_data_eligible"] == 0
+    assert report["assets"][0]["status"] == "HISTORY_GAPPED"
+    assert report["assets"][0]["signal_data_eligible"] is False
