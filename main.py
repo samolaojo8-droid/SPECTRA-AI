@@ -504,7 +504,7 @@ async def button_handler(
                     if current_asset is None:
                         await query.message.reply_text(
                             f"⏭ {candidate['symbol']} skipped: asset is inactive or payout "
-                            "has no verified positive current payout."
+                            "current payout is unverified or zero."
                         )
                         expired += 1
                         continue
@@ -563,10 +563,30 @@ async def button_handler(
                     )
                     still_available = verified_asset_now is not None
 
-                    if not fresh_ok or not still_available:
+                    if not fresh_ok:
+                        failed_checks = [
+                            name for name in required
+                            if not isinstance(checks.get(name), dict)
+                            or checks[name].get("passed") is not True
+                        ]
+                        failed_text = ", ".join(sorted(failed_checks)) or "overall qualification"
                         await query.message.reply_text(
-                            f"⏭ SKIPPED • {candidate['symbol']}\n"
-                            "Setup failed or current payout became unavailable. No signal."
+                            f"⏭ SKIPPED • {candidate['symbol']}\\n"
+                            f"Fresh setup no longer qualifies (score: {fresh.get('score', 'unknown')}; "
+                            f"failed: {failed_text}). No signal."
+                        )
+                        expired += 1
+                        continue
+
+                    if not still_available:
+                        payout_reason = (
+                            "catalogue snapshot is stale"
+                            if not payout_fresh
+                            else "asset is inactive or its current payout is unverified or zero"
+                        )
+                        await query.message.reply_text(
+                            f"⏭ SKIPPED • {candidate['symbol']}\\n"
+                            f"Current payout check failed: {payout_reason}. No signal."
                         )
                         expired += 1
                         continue
@@ -585,8 +605,8 @@ async def button_handler(
                         ).get_latest(candidate["symbol"], candidate["market"])
                     except PriceQuoteError as exc:
                         await query.message.reply_text(
-                            f"⏭ SKIPPED • {candidate['symbol']}\n"
-                            "Pocket Option price feed returned no fresh tick. No signal."
+                            f"⏭ SKIPPED • {candidate['symbol']}\\n"
+                            f"Live quote verification failed: {exc} No signal."
                         )
                         expired += 1
                         continue
