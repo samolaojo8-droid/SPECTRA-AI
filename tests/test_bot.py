@@ -240,7 +240,7 @@ def test_quick_scan_button_reports_no_qualified_setup(monkeypatch):
     scan.assert_awaited_once()
     catalog_client.fetch.assert_awaited_once()
     final_message = processing_message.edit_text.await_args.args[0]
-    assert "No supported active assets" in final_message
+    assert "No active SDK-compatible assets" in final_message
     assert "No signal generated" in final_message
 
 
@@ -401,7 +401,7 @@ def test_quick_scan_skips_candidate_when_fresh_confluence_is_lost():
     assert analysis.await_count == 2
     assert sleep.await_count == 2
     messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
-    assert any("EURUSD" in message and "SKIPPED" in message for message in messages)
+    assert any("EURUSD" in message and "SKIPPED" in message and "failed: rsi14" in message for message in messages)
     signals = [message for message in messages if "FRESH SIGNAL" in message]
     assert len(signals) == 1
     assert "GBPUSD" in signals[0]
@@ -435,3 +435,34 @@ def test_quick_scan_skips_candidate_when_payout_disappears_after_reanalysis():
     signals = [message for message in messages if "FRESH SIGNAL" in message]
     assert len(signals) == 1
     assert "GBPUSD" in signals[0]
+
+
+def test_quick_scan_reports_live_quote_failure_reason():
+    from unittest.mock import patch
+    from main import PriceQuoteError
+
+    candidate = {"symbol": "#AAPL_otc", "market": "OTC", "payout_percent": 85}
+    snapshots = [
+        _catalog_with(_quick_scan_asset("#AAPL_otc", "OTC", 85)),
+        _catalog_with(_quick_scan_asset("#AAPL_otc", "OTC", 85)),
+        _catalog_with(_quick_scan_asset("#AAPL_otc", "OTC", 85)),
+    ]
+    update, context, _, _, patches = _prepare_quick_scan_test(
+        None, [candidate], snapshots, [_fresh_qualified_result("BUY")]
+    )
+    quote_patch = patch(
+        "main.PocketOptionPriceQuote",
+        return_value=SimpleNamespace(
+            get_latest=AsyncMock(
+                side_effect=PriceQuoteError("Timed out waiting for a fresh Pocket Option price tick for #AAPL_otc.")
+            )
+        ),
+    )
+    with patches[0], patches[1], patches[2], patches[3], quote_patch:
+        run_async(main.button_handler(update, context))
+
+    messages = [call.args[0] for call in update.callback_query.message.reply_text.await_args_list]
+    skipped = next(message for message in messages if "SKIPPED" in message)
+    assert "Live quote verification failed" in skipped
+    assert "Timed out waiting for a fresh Pocket Option price tick" in skipped
+    assert "No signal" in skipped

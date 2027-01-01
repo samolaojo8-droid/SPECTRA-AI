@@ -400,7 +400,7 @@ async def button_handler(
         processing = await query.message.edit_text(
             "⚡ QUICK SCAN STARTED\n\n"
             "Scanning NORMAL + OTC...\n"
-            f"Minimum payout: {minimum_payout}% | Chart: 1m | Expiry: 1m\n"
+            "Payout: dynamic snapshot | Chart: 1m | Expiry: 1m\n"
             "DEMO • READ-ONLY"
         )
         try:
@@ -429,19 +429,17 @@ async def button_handler(
             diagnostic_summary = (
                 "\n\nCATALOGUE DIAGNOSTICS\n"
                 f"NORMAL: {normal.get('catalogue', 0)} listed | "
-                f"{normal.get('active', 0)} active | {normal.get('supported', 0)} SDK-supported\n"
-                f"  Rejected: inactive {normal.get('rejected_inactive', 0)}, "
-                f"unsupported {normal.get('rejected_unsupported', 0)}, "
-                f"type {normal.get('rejected_type', 0)}, "
-                f"unverified payout {normal.get('rejected_payout_unverified', 0)}, "
-                f"below minimum {normal.get('rejected_payout_below_minimum', 0)}\n"
+                f"{normal.get('active', 0)} active | {normal.get('model_compatible', 0)} SDK-compatible\n"
+                f"  Research scan excludes: inactive {normal.get('rejected_inactive', 0)}, "
+                f"SDK-incompatible {normal.get('rejected_model_incompatible', 0)}\n"
+                f"  Payout snapshots: verified {normal.get('payout_verified', 0)}, "
+                f"unverified {normal.get('payout_unverified', 0)}\n"
                 f"OTC: {otc.get('catalogue', 0)} listed | "
-                f"{otc.get('active', 0)} active | {otc.get('supported', 0)} SDK-supported\n"
-                f"  Rejected: inactive {otc.get('rejected_inactive', 0)}, "
-                f"unsupported {otc.get('rejected_unsupported', 0)}, "
-                f"type {otc.get('rejected_type', 0)}, "
-                f"unverified payout {otc.get('rejected_payout_unverified', 0)}, "
-                f"below minimum {otc.get('rejected_payout_below_minimum', 0)}"
+                f"{otc.get('active', 0)} active | {otc.get('model_compatible', 0)} SDK-compatible\n"
+                f"  Research scan excludes: inactive {otc.get('rejected_inactive', 0)}, "
+                f"SDK-incompatible {otc.get('rejected_model_incompatible', 0)}\n"
+                f"  Payout snapshots: verified {otc.get('payout_verified', 0)}, "
+                f"unverified {otc.get('payout_unverified', 0)}"
             )
             rejection_summary = (
                 "\n\nANALYSIS RESULTS\n"
@@ -455,8 +453,7 @@ async def button_handler(
                 await processing.edit_text(
                     "⚡ QUICK SCAN COMPLETE\n\n"
                     f"{market_summary}{diagnostic_summary}{rejection_summary}\n\n"
-                    "No supported active assets with verified payout at or above "
-                    f"{minimum_payout}% were available.\nNo signal generated.",
+                    "No active SDK-compatible assets were available for analysis.\nNo signal generated.",
                     reply_markup=main_menu(),
                 )
                 return
@@ -495,9 +492,10 @@ async def button_handler(
                         expired += 1
                         continue
 
-                    current_matches = filter_catalog(
-                        current_catalog, candidate["market"], minimum_payout, 100
-                    )
+                    current_matches = [
+                        item for item in filter_catalog(current_catalog, candidate["market"], 0, 100)
+                        if item.get("payout_percent", 0) > 0
+                    ]
                     current_asset = next(
                         (item for item in current_matches
                          if item["symbol"] == candidate["symbol"]),
@@ -506,7 +504,7 @@ async def button_handler(
                     if current_asset is None:
                         await query.message.reply_text(
                             f"⏭ {candidate['symbol']} skipped: asset is inactive or payout "
-                            "is below the configured minimum."
+                            "its current payout is unverified or zero."
                         )
                         expired += 1
                         continue
@@ -554,9 +552,8 @@ async def button_handler(
                         datetime.now(timezone.utc) - payout_time
                     ).total_seconds() <= 60
                     payout_matches_now = (
-                        filter_catalog(
-                            payout_catalog, candidate["market"], minimum_payout, 100
-                        )
+                        [item for item in filter_catalog(payout_catalog, candidate["market"], 0, 100)
+                         if item.get("payout_percent", 0) > 0]
                         if payout_fresh else []
                     )
                     verified_asset_now = next(
@@ -566,10 +563,30 @@ async def button_handler(
                     )
                     still_available = verified_asset_now is not None
 
-                    if not fresh_ok or not still_available:
+                    if not fresh_ok:
+                        failed_checks = [
+                            name for name in required
+                            if not isinstance(checks.get(name), dict)
+                            or checks[name].get("passed") is not True
+                        ]
+                        failed_text = ", ".join(sorted(failed_checks)) or "overall qualification"
                         await query.message.reply_text(
                             f"⏭ SKIPPED • {candidate['symbol']}\n"
-                            "Setup or payout changed. No signal."
+                            f"Fresh setup no longer qualifies (score: {fresh.get('score', 'unknown')}; "
+                            f"failed: {failed_text}). No signal."
+                        )
+                        expired += 1
+                        continue
+
+                    if not still_available:
+                        payout_reason = (
+                            "catalogue snapshot is stale"
+                            if not payout_fresh
+                            else "asset is inactive or its current payout is unverified or zero"
+                        )
+                        await query.message.reply_text(
+                            f"⏭ SKIPPED • {candidate['symbol']}\n"
+                            f"Current payout check failed: {payout_reason}. No signal."
                         )
                         expired += 1
                         continue
@@ -589,7 +606,7 @@ async def button_handler(
                     except PriceQuoteError as exc:
                         await query.message.reply_text(
                             f"⏭ SKIPPED • {candidate['symbol']}\n"
-                            "Pocket Option price feed returned no fresh tick. No signal."
+                            f"Live quote verification failed: {exc} No signal."
                         )
                         expired += 1
                         continue
@@ -618,7 +635,7 @@ async def button_handler(
                     history_repository = context.application.bot_data.get("signal_history_repository")
                     if history_repository is None:
                         await query.message.reply_text(
-                            f"⏭ SKIPPED • {candidate['symbol']}\\nSignal history storage is unavailable. No signal was issued."
+                            f"⏭ SKIPPED • {candidate['symbol']}\nSignal history storage is unavailable. No signal was issued."
                         )
                         expired += 1
                         continue
