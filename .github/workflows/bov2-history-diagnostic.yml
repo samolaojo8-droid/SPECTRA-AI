@@ -28,6 +28,8 @@ jobs:
     env:
       PO_SESSION: ${{ secrets.PO_SESSION }}
       PO_IS_DEMO: ${{ secrets.PO_IS_DEMO }}
+      DIAGNOSTIC_TARGETS: ${{ inputs.targets }}
+      DIAGNOSTIC_CANDLES: ${{ inputs.candles }}
     steps:
       - name: Checkout integration branch
         uses: actions/checkout@v4
