@@ -1,7 +1,9 @@
 """Read-only latest Pocket Option DEMO price snapshot.
 
 A quote is usable only when it comes from a fresh provider tick for the exact
-requested asset and market. Handles both mapping and SDK model tick payloads.
+requested asset and market. Provider symbols are constructed dynamically so
+new Pocket Option assets (including #stocks and hyphenated crypto symbols)
+are not rejected merely because the SDK has no static enum attribute.
 This module never imports or calls order APIs.
 """
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -58,12 +61,26 @@ class PocketOptionPriceQuote:
 
     @staticmethod
     def _validate_symbol(symbol):
-        if not isinstance(symbol, str):
+        if (
+            not isinstance(symbol, str)
+            or not symbol.strip()
+            or len(symbol.strip()) > 40
+            or not re.fullmatch(r"[A-Za-z0-9#_-]+", symbol.strip())
+            or not any(character.isalnum() for character in symbol.strip())
+        ):
             raise PriceQuoteError("Invalid asset symbol.")
-        value = symbol.strip().upper()
-        if not value or len(value) > 40 or not value.replace("_", "").isalnum():
-            raise PriceQuoteError("Invalid asset symbol.")
-        return value
+        # Preserve provider capitalization (for example UKBrent).
+        return symbol.strip()
+
+    @staticmethod
+    def _provider_symbol(symbol, market):
+        is_otc_suffix = symbol.lower().endswith("_otc")
+        if market == "OTC":
+            base = symbol[:-4] if is_otc_suffix else symbol
+            return f"{base}_otc"
+        if is_otc_suffix:
+            raise PriceQuoteError("An OTC asset cannot be requested from NORMAL market.")
+        return symbol
 
     def _validate_configuration(self):
         if not self.session:
@@ -80,13 +97,7 @@ class PocketOptionPriceQuote:
         symbol = self._validate_symbol(symbol)
         market = self._validate_market(market)
         self._validate_configuration()
-
-        provider_symbol = (
-            f"{symbol[:-4] if symbol.endswith('_OTC') else symbol}_otc"
-            if market == "OTC" else symbol
-        )
-        if market == "NORMAL" and provider_symbol.endswith("_OTC"):
-            raise PriceQuoteError("An OTC asset cannot be requested from NORMAL market.")
+        provider_symbol = self._provider_symbol(symbol, market)
 
         try:
             from pocket_option import PocketOptionClient
@@ -96,14 +107,25 @@ class PocketOptionPriceQuote:
             raise PriceQuoteError("The pocket-option SDK is not installed.") from exc
 
         try:
-            asset = getattr(Asset, provider_symbol)
-        except AttributeError as exc:
-            raise PriceQuoteError(f"Pocket Option SDK does not support {provider_symbol}.") from exc
+            # Asset is a dynamic StrEnum in pocket-option 0.4.0. Constructing
+            # it preserves provider symbols absent from static enum attributes.
+            asset = Asset(provider_symbol)
+        except (TypeError, ValueError) as exc:
+            raise PriceQuoteError(
+                f"Pocket Option SDK cannot represent {provider_symbol}."
+            ) from exc
 
         factory = self.client_factory or PocketOptionClient
-        client = factory()
+        try:
+            client = factory()
+        except Exception as exc:
+            raise PriceQuoteError(
+                f"Unable to initialize Pocket Option price feed ({type(exc).__name__})."
+            ) from exc
+
         authenticated = asyncio.Event()
         received = asyncio.Event()
+        callback_error = {"message": None}
         result = {"quote": None}
 
         async def on_connect():
@@ -118,17 +140,21 @@ class PocketOptionPriceQuote:
             await client.emit.auth(authorization)
 
         async def on_auth(_data):
-            await client.emit.subscribe_to_asset(asset)
-            await client.emit.change_asset(
-                ChangeAssetRequest(asset=asset, period=60)
-            )
-            authenticated.set()
+            try:
+                await client.emit.subscribe_to_asset(asset)
+                await client.emit.change_asset(
+                    ChangeAssetRequest(asset=asset, period=60)
+                )
+            except Exception as exc:
+                callback_error["message"] = type(exc).__name__
+            finally:
+                authenticated.set()
 
         async def on_prices(items):
             if not isinstance(items, (list, tuple)):
                 items = [items]
             for item in items:
-                if self._asset_name(item).lower() != provider_symbol.lower():
+                if self._asset_name(item).casefold() != provider_symbol.casefold():
                     continue
                 try:
                     timestamp = float(self._field(item, "timestamp"))
@@ -156,8 +182,12 @@ class PocketOptionPriceQuote:
         client.on.update_close_value(on_prices)
 
         try:
-            await client.connect(Regions.DEMO)
+            await asyncio.wait_for(client.connect(Regions.DEMO), timeout=self.timeout)
             await asyncio.wait_for(authenticated.wait(), timeout=self.timeout)
+            if callback_error["message"]:
+                raise PriceQuoteError(
+                    f"Pocket Option rejected the price subscription ({callback_error['message']})."
+                )
             await asyncio.wait_for(received.wait(), timeout=self.timeout)
             quote = result["quote"]
             now = float(self.clock())
@@ -175,7 +205,9 @@ class PocketOptionPriceQuote:
             quote["read_only"] = True
             return quote
         except asyncio.TimeoutError as exc:
-            raise PriceQuoteError("Timed out waiting for a fresh Pocket Option price tick.") from exc
+            raise PriceQuoteError(
+                f"Timed out waiting for a fresh Pocket Option price tick for {provider_symbol}."
+            ) from exc
         except PriceQuoteError:
             raise
         except Exception as exc:
