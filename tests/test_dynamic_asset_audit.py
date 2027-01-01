@@ -15,17 +15,17 @@ def test_dynamic_asset_audit_checks_active_verified_assets_and_reports_data(monk
                         "symbol": "#AAPL_otc", "name": "Apple OTC", "market": "OTC",
                         "asset_type": "stock", "is_active": True,
                         "payout_verified": True, "payout_percent": 92,
-                        "sdk_symbol_declared": False,
+                        "sdk_symbol_declared": False, "sdk_model_compatible": True,
                     },
                     {
                         "symbol": "EURUSD", "name": "EUR/USD", "market": "NORMAL",
                         "asset_type": "currency", "is_active": False,
-                        "payout_verified": True, "payout_percent": 95,
+                        "payout_verified": True, "payout_percent": 95, "sdk_model_compatible": True,
                     },
                     {
                         "symbol": "BTCUSD", "name": "Bitcoin", "market": "NORMAL",
                         "asset_type": "cryptocurrency", "is_active": True,
-                        "payout_verified": True, "payout_percent": 50,
+                        "payout_verified": True, "payout_percent": 50, "sdk_model_compatible": True,
                     },
                 ]
             }
@@ -38,25 +38,25 @@ def test_dynamic_asset_audit_checks_active_verified_assets_and_reports_data(monk
             assert kwargs["symbol"] == "#AAPL_otc"
             assert kwargs["market"] == "OTC"
             assert kwargs["timeframe"] == "1m"
-            assert kwargs["limit"] == 60
+            assert kwargs["limit"] == 500
             return {
                 "status": "SUCCESS",
                 "provider_symbol": "#AAPL_otc",
-                "candles": [{"time": index} for index in range(60)],
+                "candles": [{"time": index} for index in range(500)],
                 "gaps": {"runs": 0, "missingBars": 0},
             }
 
     monkeypatch.setattr(audit, "PocketOptionCatalog", FakeCatalog)
     monkeypatch.setattr(audit, "MarketDataClient", FakeMarketDataClient)
 
-    report = asyncio.run(audit.run_audit(70, 8, 60))
+    report = asyncio.run(audit.run_audit(8, 500))
 
-    assert report["candidate_assets"] == 1
-    assert report["history_contiguous"] == 1
-    assert report["signal_data_eligible"] == 1
+    assert report["candidate_assets"] == 2
+    assert report["history_contiguous"] == 2
+    assert report["signal_data_eligible"] == 2
     assert report["trading_enabled"] is False
     assert report["orders_placed"] is False
-    assert report["assets"][0]["symbol"] == "#AAPL_otc"
+    assert {item["symbol"] for item in report["assets"]} == {"#AAPL_otc", "BTCUSD"}\n    assert next(item for item in report["assets"] if item["symbol"] == "BTCUSD")["payout_percent"] == 50
 
 
 def test_dynamic_asset_audit_does_not_mark_gapped_data_eligible(monkeypatch):
@@ -88,7 +88,7 @@ def test_dynamic_asset_audit_does_not_mark_gapped_data_eligible(monkeypatch):
     monkeypatch.setattr(audit, "PocketOptionCatalog", FakeCatalog)
     monkeypatch.setattr(audit, "MarketDataClient", FakeMarketDataClient)
 
-    report = asyncio.run(audit.run_audit(70, 10, 60))
+    report = asyncio.run(audit.run_audit(10, 60))
 
     assert report["history_gapped"] == 1
     assert report["signal_data_eligible"] == 0
