@@ -149,7 +149,40 @@ async def fetch_paginated_candles(client, symbol: str, requested: int,
     return [by_time[timestamp] for timestamp in sorted(by_time)][-requested:]
 
 
-async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
+def targets_from_catalog(catalog: dict) -> list[tuple[str, str]]:
+    """Select every active SDK-model-compatible asset, independent of payout."""
+    assets = catalog.get("assets")
+    if not isinstance(assets, list):
+        raise ValueError("Pocket Option catalogue has no valid assets list.")
+    targets = []
+    seen = set()
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        if asset.get("is_active") is not True or asset.get("sdk_model_compatible") is not True:
+            continue
+        symbol = str(asset.get("symbol") or "").strip()
+        market = str(asset.get("market") or "").strip().upper()
+        if market not in {"NORMAL", "OTC"} or not symbol:
+            continue
+        if market == "OTC" and not symbol.lower().endswith("_otc"):
+            symbol = f"{symbol}_otc"
+        if market == "NORMAL" and symbol.lower().endswith("_otc"):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9#_-]{1,40}", symbol):
+            continue
+        pair = (symbol, market)
+        if pair not in seen:
+            seen.add(pair)
+            targets.append(pair)
+    targets.sort(key=lambda item: (item[1], item[0]))
+    if not targets:
+        raise ValueError("No active SDK-model-compatible assets were found in the DEMO catalogue.")
+    return targets
+
+
+async def run_diagnostic(targets, candle_limit: int, timeout: float,
+                         catalogue: dict | None = None) -> dict:
     session, uid = os.getenv("PO_SESSION", "").strip(), os.getenv("PO_UID", "").strip()
     if not session:
         raise RuntimeError("PO_SESSION is not configured.")
@@ -171,8 +204,19 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
         if client.is_demo() is not True:
             raise RuntimeError("Refusing historical requests: SDK did not confirm DEMO mode.")
         for index, (symbol, market) in enumerate(targets, start=1):
-            row = {"symbol": symbol, "market": market, "status": "NOT_TESTED",
-                   "candles_received": 0, "gap_runs": None, "missing_bars": None,
+            catalogue_asset = next((item for item in (catalogue or {}).get("assets", [])
+                                     if isinstance(item, dict)
+                                     and item.get("market") == market
+                                     and (item.get("symbol") == symbol
+                                          or (market == "OTC" and
+                                              f"{item.get('symbol', '')}_otc" == symbol))), {})
+            row = {"symbol": symbol, "market": market,
+                   "asset_type": catalogue_asset.get("asset_type"),
+                   "payout_percent_snapshot": catalogue_asset.get("payout_percent")
+                       if catalogue_asset.get("payout_verified") is True else None,
+                   "payout_verified_snapshot": catalogue_asset.get("payout_verified") is True,
+                   "status": "NOT_TESTED", "candles_received": 0,
+                   "gap_runs": None, "missing_bars": None,
                    "first_timestamp": None, "last_timestamp": None,
                    "signal_data_eligible": False, "error": None,
                    "history_method": "time_anchored_advanced_pages"}
@@ -203,6 +247,9 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
         "history_method": "time_anchored_advanced_pages",
         "account_mode": "DEMO", "timeframe": "1m",
         "requested_candles_per_asset": candle_limit,
+        "catalogue_snapshot_at": (catalogue or {}).get("retrieved_at"),
+        "catalogue_total_assets": len((catalogue or {}).get("assets", [])),
+        "catalogue_selection_policy": "active_and_sdk_model_compatible_only; payout_not_used",
         "candidate_assets": len(results),
         "history_contiguous": statuses.count("HISTORY_CONTIGUOUS"),
         "history_gapped": statuses.count("HISTORY_GAPPED"),
@@ -224,15 +271,27 @@ def main() -> int:
         f"{symbol}@{market}" for symbol, market in DEFAULT_TARGETS))
     parser.add_argument("--candles", type=int, default=500)
     parser.add_argument("--timeout", type=float, default=90)
+    parser.add_argument("--all-active-assets", action="store_true",
+                        help="Discover every active SDK-model-compatible asset from a fresh DEMO catalogue; payout is not a filter.")
     parser.add_argument("--output", default="artifacts/bov2-history-diagnostic/report.json")
     args = parser.parse_args()
     if not 60 <= args.candles <= 500:
         parser.error("--candles must be between 60 and 500.")
     if not 10 <= args.timeout <= 180:
         parser.error("--timeout must be between 10 and 180 seconds.")
-    try:
+    async def execute():
+        if args.all_active_assets:
+            from data.pocket_option_catalog import PocketOptionCatalog
+            catalogue = await PocketOptionCatalog(timeout=min(args.timeout, 60)).fetch()
+            targets = targets_from_catalog(catalogue)
+            print(f"Fresh DEMO catalogue: {len(catalogue.get('assets', []))} assets; "
+                  f"{len(targets)} active SDK-model-compatible candidates; payout-neutral.")
+            return await run_diagnostic(targets, args.candles, args.timeout, catalogue)
         targets = parse_targets(args.targets)
-        report = asyncio.run(run_diagnostic(targets, args.candles, args.timeout))
+        return await run_diagnostic(targets, args.candles, args.timeout)
+
+    try:
+        report = asyncio.run(execute())
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     output = Path(args.output)
