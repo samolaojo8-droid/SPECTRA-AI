@@ -4,6 +4,7 @@ import pytest
 
 from scripts.bov2_history_diagnostic import (
     assess_candles, build_bov2_ssid, fetch_paginated_candles, parse_targets,
+    targets_from_catalog,
 )
 
 
@@ -110,3 +111,37 @@ def test_advanced_history_rejects_invalid_page_configuration():
     with pytest.raises(ValueError):
         asyncio.run(fetch_paginated_candles(FakeHistoryClient(), "EURGBP_otc", 500, 10,
                                             page_candles=2, overlap=2))
+
+
+
+def test_targets_from_catalogue_includes_all_active_model_compatible_assets_without_payout_filter():
+    catalogue = {"assets": [
+        {"symbol": "EURGBP_otc", "market": "OTC", "is_active": True,
+         "sdk_model_compatible": True, "payout_percent": 45, "payout_verified": True},
+        {"symbol": "#AAPL_otc", "market": "OTC", "is_active": True,
+         "sdk_model_compatible": True, "payout_percent": 0, "payout_verified": True},
+        {"symbol": "UKBrent", "market": "NORMAL", "is_active": True,
+         "sdk_model_compatible": True, "payout_verified": False},
+        {"symbol": "INACTIVE_otc", "market": "OTC", "is_active": False,
+         "sdk_model_compatible": True},
+        {"symbol": "UNSUPPORTED_otc", "market": "OTC", "is_active": True,
+         "sdk_model_compatible": False},
+    ]}
+    assert targets_from_catalog(catalogue) == [
+        ("UKBrent", "NORMAL"), ("#AAPL_otc", "OTC"), ("EURGBP_otc", "OTC")
+    ]
+
+
+def test_targets_from_catalogue_adds_otc_suffix_and_deduplicates():
+    catalogue = {"assets": [
+        {"symbol": "EURUSD", "market": "OTC", "is_active": True,
+         "sdk_model_compatible": True},
+        {"symbol": "EURUSD_otc", "market": "OTC", "is_active": True,
+         "sdk_model_compatible": True},
+    ]}
+    assert targets_from_catalog(catalogue) == [("EURUSD_otc", "OTC")]
+
+
+def test_targets_from_empty_catalogue_fail_closed():
+    with pytest.raises(ValueError, match="No active"):
+        targets_from_catalog({"assets": []})
