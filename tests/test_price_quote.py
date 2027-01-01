@@ -156,3 +156,60 @@ def test_latest_price_accepts_sdk_model_tick_and_enum_asset():
         assert fake.disconnect_called
 
     run(scenario())
+
+
+def test_dynamic_stock_symbol_gets_fresh_otc_quote():
+    async def scenario():
+        fake = FakeClient([
+            {"asset": "#AAPL_otc", "timestamp": 1700000061, "value": 189.25},
+        ])
+        quote = await make_quote(fake).get_latest("#AAPL_otc", "OTC")
+        assert quote["symbol"] == "#AAPL_otc"
+        assert quote["provider_symbol"] == "#AAPL_otc"
+        assert quote["price"] == 189.25
+        assert fake.subscribed == ["#AAPL_otc"]
+        assert str(getattr(fake.changed_asset.asset, "value", fake.changed_asset.asset)) == "#AAPL_otc"
+    run(scenario())
+
+
+def test_dynamic_hyphenated_crypto_symbol_gets_fresh_otc_quote():
+    async def scenario():
+        fake = FakeClient([
+            {"asset": "SOL-USD_otc", "timestamp": 1700000061, "value": 145.5},
+        ])
+        quote = await make_quote(fake).get_latest("SOL-USD_otc", "OTC")
+        assert quote["provider_symbol"] == "SOL-USD_otc"
+        assert quote["price"] == 145.5
+        assert fake.subscribed == ["SOL-USD_otc"]
+    run(scenario())
+
+
+def test_provider_symbol_capitalization_is_preserved():
+    async def scenario():
+        fake = FakeClient([
+            {"asset": "UKBrent_otc", "timestamp": 1700000061, "value": 81.25},
+        ])
+        quote = await make_quote(fake).get_latest("UKBrent", "OTC")
+        assert quote["symbol"] == "UKBrent"
+        assert quote["provider_symbol"] == "UKBrent_otc"
+        assert fake.subscribed == ["UKBrent_otc"]
+    run(scenario())
+
+
+def test_otc_suffix_is_case_insensitive_but_provider_suffix_is_canonical():
+    async def scenario():
+        fake = FakeClient([
+            {"asset": "EURUSD_otc", "timestamp": 1700000061, "value": 1.2},
+        ])
+        quote = await make_quote(fake).get_latest("EURUSD_OTC", "OTC")
+        assert quote["provider_symbol"] == "EURUSD_otc"
+        assert quote["price"] == 1.2
+    run(scenario())
+
+
+@pytest.mark.parametrize("symbol", ["", "bad symbol", "EUR/USD", "!", "#", "-"])
+def test_invalid_quote_symbols_are_rejected(symbol):
+    async def scenario():
+        with pytest.raises(PriceQuoteError, match="Invalid asset symbol"):
+            await make_quote(FakeClient()).get_latest(symbol, "OTC")
+    run(scenario())
