@@ -17,11 +17,12 @@ class EventGroup:
 
 
 class FakeClient:
-    def __init__(self, updates=None, disconnect_after_auth=False):
+    def __init__(self, updates=None, disconnect_after_auth=False, disconnect_reason="server disconnect"):
         self.on = EventGroup()
         self.emit = self
         self.updates = updates or []
         self.disconnect_after_auth = disconnect_after_auth
+        self.disconnect_reason = disconnect_reason
         self.subscribed = []
         self.disconnected = False
 
@@ -36,7 +37,7 @@ class FakeClient:
         if self.updates:
             await self.on.handlers["update_close_value"](self.updates)
         if self.disconnect_after_auth:
-            await self.on.handlers["disconnect"]()
+            await self.on.handlers["disconnect"](self.disconnect_reason)
 
     async def subscribe_to_asset(self, asset):
         self.subscribed.append(str(getattr(asset, "value", asset)))
@@ -203,3 +204,23 @@ def test_invalid_tick_is_skipped_without_ending_the_connection(monkeypatch):
         await generator.aclose()
         assert fake.disconnected
     run(scenario())
+
+
+def test_disconnect_reason_and_connection_age_are_recorded_safely(monkeypatch):
+    async def scenario():
+        fake = FakeClient(disconnect_after_auth=True, disconnect_reason="server disconnect")
+        stream = configured_stream(monkeypatch, fake)
+        with pytest.raises(LiveStreamError, match="stream disconnected"):
+            async for _ in stream.connect(["EURUSD"], market="NORMAL"):
+                pass
+        assert stream.last_disconnect_reason == "server disconnect"
+        assert isinstance(stream.last_connection_duration_seconds, float)
+        assert stream.last_connection_duration_seconds >= 0
+        assert fake.disconnected
+
+    run(scenario())
+
+
+def test_unknown_disconnect_reason_is_not_logged_or_exposed():
+    assert LiveMarketStream._safe_disconnect_reason(("secret-session-data",)) == "unspecified"
+    assert LiveMarketStream._safe_disconnect_reason(("ping timeout",)) == "ping timeout"
