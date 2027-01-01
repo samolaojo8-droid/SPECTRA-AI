@@ -93,6 +93,8 @@ def make_client(fake, **overrides):
 
 def test_timeframe_mapping_and_market_validation():
     assert MarketDataClient.TIMEFRAMES["1m"] == 60
+    assert Asset("#AAPL_otc").value == "#AAPL_otc"
+    assert Asset("SOL-USD_otc").value == "SOL-USD_otc"
     assert MarketDataClient.TIMEFRAMES["5m"] == 300
     assert MarketDataClient._validate_market(" otc ") == "OTC"
     with pytest.raises(MarketDataError):
@@ -109,8 +111,22 @@ def test_provider_symbol_mapping():
     assert MarketDataClient._provider_symbol("EURUSD", "OTC") == "EURUSD_otc"
     assert MarketDataClient._provider_symbol("EURUSD_otc", "OTC") == "EURUSD_otc"
     assert MarketDataClient._provider_symbol("EURUSD", "NORMAL") == "EURUSD"
+    assert MarketDataClient._provider_symbol("UKBrent", "NORMAL") == "UKBrent"
+    assert MarketDataClient._provider_symbol("#AAPL_otc", "OTC") == "#AAPL_otc"
+    assert MarketDataClient._provider_symbol("SOL-USD", "OTC") == "SOL-USD_otc"
     with pytest.raises(MarketDataError):
         MarketDataClient._provider_symbol("EURUSD_otc", "NORMAL")
+
+
+@pytest.mark.parametrize("symbol", ["#AAPL", "#AAPL_otc", "SOL-USD", "SOL-USD_otc", "UKBrent"])
+def test_valid_pocket_option_special_symbols_are_accepted(symbol):
+    assert MarketDataClient._validate_symbol(symbol) == symbol
+
+
+@pytest.mark.parametrize("symbol", ["", "EUR/USD", "AAPL!", "###", "A" * 41])
+def test_invalid_symbols_are_rejected(symbol):
+    with pytest.raises(MarketDataError):
+        MarketDataClient._validate_symbol(symbol)
 
 
 def test_candle_validation_and_gap_detection():
