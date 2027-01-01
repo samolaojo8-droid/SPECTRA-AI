@@ -74,7 +74,7 @@ def test_unsupported_sdk_assets_are_never_offered():
 
 
 
-def test_stock_and_crypto_assets_are_not_offered_as_currency_pairs():
+def test_all_active_sdk_supported_asset_types_are_offered():
     catalog = sample_catalog()
     catalog["assets"].extend([
         {"symbol": "AAPL", "market": "NORMAL", "asset_type": "stock",
@@ -85,4 +85,4 @@ def test_stock_and_crypto_assets_are_not_offered_as_currency_pairs():
          "payout_verified": True},
     ])
     rows = filter_catalog(catalog, "NORMAL", 90, 100)
-    assert {row["symbol"] for row in rows} == {"EURUSD"}
+    assert {row["symbol"] for row in rows} == {"EURUSD", "AAPL", "BTCUSD"}

@@ -213,3 +213,29 @@ def test_quick_scan_reports_catalogue_and_analysis_rejection_reasons():
     assert normal["rejected_payout_below_minimum"] == 1
     assert otc["catalogue"] == 1
     assert otc["analysis_errors"] == 1
+
+
+def test_default_scan_includes_all_eligible_assets_without_a_hidden_cap():
+    catalog = {
+        "assets": [
+            asset(f"NORMAL{i}", "NORMAL", 90)
+            for i in range(27)
+        ] + [
+            asset(f"OTC{i}_otc", "OTC", 90)
+            for i in range(24)
+        ]
+    }
+    calls = []
+
+    async def analyse(symbol, market):
+        calls.append((symbol, market))
+        return qualified_result()
+
+    result = run(run_quick_scan(catalog, analyse))
+
+    assert len(calls) == 51
+    assert result["assets_available"] == 51
+    assert result["assets_scanned"] == 51
+    assert result["assets_skipped_by_limit"] == 0
+    assert result["market_stats"]["NORMAL"]["scanned"] == 27
+    assert result["market_stats"]["OTC"]["scanned"] == 24

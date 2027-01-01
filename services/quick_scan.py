@@ -33,7 +33,7 @@ async def run_quick_scan(
     analysis_runner: Callable[..., Awaitable[dict[str, Any]]],
     *,
     minimum_payout: int = 70,
-    max_assets: int = 20,
+    max_assets: int | None = None,
     concurrency: int = 4,
 ) -> dict[str, Any]:
     """Analyse payout-qualified NORMAL and OTC assets; never relax strategy rules.
@@ -43,8 +43,8 @@ async def run_quick_scan(
     """
     if isinstance(minimum_payout, bool) or not isinstance(minimum_payout, int) or not 0 <= minimum_payout <= 100:
         raise ValueError("minimum_payout must be an integer from 0 to 100.")
-    if isinstance(max_assets, bool) or not isinstance(max_assets, int) or max_assets < 1:
-        raise ValueError("max_assets must be a positive integer.")
+    if max_assets is not None and (isinstance(max_assets, bool) or not isinstance(max_assets, int) or max_assets < 1):
+        raise ValueError("max_assets must be None or a positive integer.")
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError("concurrency must be a positive integer.")
 
@@ -65,7 +65,6 @@ async def run_quick_scan(
             "qualified": 0,
             "rejected_inactive": 0,
             "rejected_unsupported": 0,
-            "rejected_type": 0,
             "rejected_payout_unverified": 0,
             "rejected_payout_below_minimum": 0,
             "analysis_errors": 0,
@@ -89,8 +88,6 @@ async def run_quick_scan(
             stats["supported"] += 1
         else:
             stats["rejected_unsupported"] += 1
-        if row.get("asset_type") not in {"currency", "commodity"}:
-            stats["rejected_type"] += 1
         if row.get("payout_verified") is not True:
             stats["rejected_payout_unverified"] += 1
         elif (
@@ -107,7 +104,7 @@ async def run_quick_scan(
         )
         market_stats[market]["eligible"] = len(market_assets)
         assets_available += len(market_assets)
-        market_selected = market_assets[:max_assets]
+        market_selected = market_assets if max_assets is None else market_assets[:max_assets]
         market_stats[market]["scanned"] = len(market_selected)
         selected.extend(market_selected)
 
