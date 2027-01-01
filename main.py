@@ -413,7 +413,7 @@ async def button_handler(
                 catalog,
                 run_analysis,
                 minimum_payout=minimum_payout,
-                max_assets=10,
+                max_assets=None,
                 concurrency=4,
             )
 
