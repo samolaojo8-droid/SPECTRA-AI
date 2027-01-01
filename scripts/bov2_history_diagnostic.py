@@ -289,7 +289,9 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=90)
     parser.add_argument("--all-active-assets", action="store_true",
                         help="Discover every active SDK-model-compatible asset from a fresh DEMO catalogue; payout is not a filter.")
-    parser.add_argument("--output", default="artifacts/bov2-history-diagnostic/report.json")\n    parser.add_argument("--export-candles", default=None,\n                        help="Optional directory for raw OHLC JSON exports of contiguous eligible histories.")
+    parser.add_argument("--output", default="artifacts/bov2-history-diagnostic/report.json")
+    parser.add_argument("--export-candles", default=None,
+                        help="Optional directory for raw OHLC JSON exports of contiguous eligible histories.")
     args = parser.parse_args()
     if not 60 <= args.candles <= 500:
         parser.error("--candles must be between 60 and 500.")
