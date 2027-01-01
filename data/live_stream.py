@@ -59,6 +59,8 @@ class LiveMarketStream:
         self.last_tick_at = None
         self.rejected_ticks = 0
         self.partial_candles_discarded = 0
+        self.last_disconnect_reason = None
+        self.last_connection_duration_seconds = None
 
     @staticmethod
     def _normalize_market(market):
@@ -102,6 +104,23 @@ class LiveMarketStream:
         if not math.isfinite(timestamp) or timestamp <= 0 or not math.isfinite(price) or price <= 0:
             raise LiveStreamError("Pocket Option returned a non-finite or non-positive price update.")
         return timestamp, price
+
+    @staticmethod
+    def _safe_disconnect_reason(args):
+        """Return only a recognized, non-sensitive Socket.IO disconnect reason."""
+        allowed = {
+            "client disconnect",
+            "server disconnect",
+            "ping timeout",
+            "transport close",
+            "transport error",
+        }
+        for value in args:
+            # Some SDK/protocol versions may pass an enum rather than a string.
+            candidate = getattr(value, "value", value)
+            if isinstance(candidate, str) and candidate.strip().lower() in allowed:
+                return candidate.strip().lower()
+        return "unspecified"
 
     async def connect(self, symbols, market="NORMAL", params=None):
         if not self.session:
@@ -153,6 +172,7 @@ class LiveMarketStream:
         closed_intervals = {}
         loop = asyncio.get_running_loop()
         last_valid_tick = loop.time()
+        connection_started_at = loop.time()
 
         async def on_connect():
             auth = AuthorizationData.model_validate({
@@ -224,7 +244,15 @@ class LiveMarketStream:
                         "Skipped invalid %s price update: %s", market, exc
                     )
 
-        async def on_disconnect(*_args):
+        async def on_disconnect(*args):
+            reason = self._safe_disconnect_reason(args)
+            duration = max(0.0, loop.time() - connection_started_at)
+            self.last_disconnect_reason = reason
+            self.last_connection_duration_seconds = round(duration, 3)
+            logger.warning(
+                "Pocket Option %s stream disconnected (reason=%s, connection_age_seconds=%.3f).",
+                market, reason, duration,
+            )
             await queue.put(("disconnected", None))
 
         # Register handlers before connecting; the SDK dispatches these callbacks.
