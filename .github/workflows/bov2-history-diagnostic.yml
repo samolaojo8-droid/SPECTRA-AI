@@ -19,12 +19,15 @@ on:
       candles:
         description: "Closed 1-minute candles requested per asset"
         required: true
-        default: "500"
+        default: "1500"
         type: choice
         options:
           - "150"
           - "300"
           - "500"
+          - "1000"
+          - "1500"
+          - "3000"
 
 permissions:
   contents: read
