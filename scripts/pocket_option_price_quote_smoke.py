@@ -10,6 +10,14 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+import sys
+
+# Running ``python scripts/<name>.py`` puts the scripts directory, not the
+# repository root, at sys.path[0]. Add the project root so ``data`` imports
+# resolve consistently in GitHub Actions and direct CLI execution.
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from data.price_quote import PocketOptionPriceQuote, PriceQuoteError
 
