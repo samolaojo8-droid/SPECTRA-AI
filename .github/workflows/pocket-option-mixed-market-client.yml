@@ -121,7 +121,7 @@ jobs:
                   record = ClientStats(
                       label=label,
                       expected_assets=list(expected_assets),
-                      ticks={asset_name: 0 for asset_name, _ in expected_assets},
+                      ticks={asset_name: 0 for _market, (asset_name, _asset) in expected_assets},
                   )
                   clients.append(client)
                   records.append(record)
@@ -132,7 +132,7 @@ jobs:
                       await client.emit.auth(AUTH)
 
                   async def on_auth(_data):
-                      for _market, (asset_name, asset) in expected_assets.items():
+                      for _market, (asset_name, asset) in expected_assets:
                           await client.emit.subscribe_to_asset(asset)
                       record.authenticated = True
                       authenticated.set()
@@ -220,22 +220,22 @@ jobs:
               # A: One client, one NORMAL subscription.
               reports.append(await run_scenario(
                   "A_single_client_NORMAL_only",
-                  [("normal-client", {"NORMAL": ASSETS["NORMAL"]})],
+                  [("normal-client", [("NORMAL", ASSETS["NORMAL"])])],
               ))
 
               # B: Two clients sharing the same DEMO session, as production does today.
               reports.append(await run_scenario(
                   "B_two_clients_NORMAL_and_OTC",
                   [
-                      ("normal-client", {"NORMAL": ASSETS["NORMAL"]}),
-                      ("otc-client", {"OTC": ASSETS["OTC"]}),
+                      ("normal-client", [("NORMAL", ASSETS["NORMAL"])]),
+                      ("otc-client", [("OTC", ASSETS["OTC"])]),
                   ],
               ))
 
               # C: One authenticated client subscribes to both market variants.
               reports.append(await run_scenario(
                   "C_single_client_mixed_NORMAL_and_OTC",
-                  [("mixed-client", ASSETS)],
+                  [("mixed-client", list(ASSETS.items()))],
               ))
 
               print("FINAL COMPARISON:")
