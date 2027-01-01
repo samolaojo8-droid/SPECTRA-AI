@@ -7,6 +7,11 @@ from typing import Any, Awaitable, Callable
 REQUIRED_CHECKS = {"ema20", "ema50", "rsi14", "williams_fractals"}
 
 
+def quick_scan_min_payout() -> int:
+    """Compatibility setting: no fixed payout floor is applied (zero)."""
+    return 0
+
+
 async def run_quick_scan(
     catalog: dict[str, Any],
     analysis_runner: Callable[..., Awaitable[dict[str, Any]]],
