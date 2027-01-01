@@ -1,9 +1,4 @@
-"""Read-only DEMO diagnostic for paginated BinaryOptionsToolsV2 candle history.
-
-This isolates the existing BinaryOptionsToolsV2 dependency from the
-pocket-option SDK's loadHistoryPeriodFast path. It never imports or calls
-order APIs and refuses to continue unless the session reports DEMO mode.
-"""
+"""Read-only DEMO diagnostic for paginated BinaryOptionsToolsV2 candle history."""
 from __future__ import annotations
 
 import argparse
@@ -25,6 +20,9 @@ DEFAULT_TARGETS = (
     ("#AAPL_otc", "OTC"),
     ("SOL-USD_otc", "OTC"),
 )
+TIMEFRAME_SECONDS = 60
+PAGE_CANDLES = 140
+PAGE_OVERLAP = 2
 
 
 def parse_targets(value: str) -> list[tuple[str, str]]:
@@ -51,44 +49,32 @@ def parse_targets(value: str) -> list[tuple[str, str]]:
 
 
 def build_bov2_ssid(session: str, uid: str) -> str:
-    """Build the Socket.IO auth envelope BOV2 requires from stored secrets.
-
-    SPECTRA stores PO_SESSION as the raw session token (the existing
-    pocket-option SDK receives it separately from PO_UID). BOV2 expects the
-    complete 42["auth", {...}] Socket.IO packet instead.
-    """
-    session = session.strip()
-    uid = uid.strip()
+    """Build the Socket.IO auth envelope BOV2 requires from stored secrets."""
+    session, uid = session.strip(), uid.strip()
     if session.startswith("42["):
-        # Already a complete provider auth packet; do not double-wrap it.
         return session
     if not uid.isdigit() or int(uid) <= 0:
         raise ValueError("PO_UID must be configured as a positive numeric user ID.")
     auth = {
-        "session": session,
-        "isDemo": 1,
-        "uid": int(uid),
-        "platform": 2,
-        "isFastHistory": True,
-        "isOptimized": True,
+        "session": session, "isDemo": 1, "uid": int(uid), "platform": 2,
+        "isFastHistory": True, "isOptimized": True,
     }
     return '42["auth",' + json.dumps(auth, separators=(",", ":")) + "]"
 
 
-def assess_candles(rows, requested: int, timeframe_seconds: int = 60) -> dict:
+def assess_candles(rows, requested: int, timeframe_seconds: int = TIMEFRAME_SECONDS) -> dict:
     if not isinstance(rows, (list, tuple)):
-        return {"status": "INVALID_HISTORY", "candles_received": 0,
-                "gap_runs": None, "missing_bars": None, "first_timestamp": None,
-                "last_timestamp": None, "signal_data_eligible": False}
+        return {"status": "INVALID_HISTORY", "candles_received": 0, "gap_runs": None,
+                "missing_bars": None, "first_timestamp": None, "last_timestamp": None,
+                "signal_data_eligible": False}
     timestamps = []
     for row in rows:
         if not isinstance(row, dict):
             return {"status": "INVALID_HISTORY", "candles_received": len(rows),
                     "gap_runs": None, "missing_bars": None, "first_timestamp": None,
                     "last_timestamp": None, "signal_data_eligible": False}
-        raw = row.get("time", row.get("timestamp"))
         try:
-            value = float(raw)
+            value = float(row.get("time", row.get("timestamp")))
         except (TypeError, ValueError, OverflowError):
             return {"status": "INVALID_HISTORY", "candles_received": len(rows),
                     "gap_runs": None, "missing_bars": None, "first_timestamp": None,
@@ -98,53 +84,81 @@ def assess_candles(rows, requested: int, timeframe_seconds: int = 60) -> dict:
                     "gap_runs": None, "missing_bars": None, "first_timestamp": None,
                     "last_timestamp": None, "signal_data_eligible": False}
         timestamps.append(int(value))
-
     if len(timestamps) != len(set(timestamps)):
         return {"status": "INVALID_HISTORY", "candles_received": len(rows),
                 "gap_runs": None, "missing_bars": None, "first_timestamp": None,
                 "last_timestamp": None, "signal_data_eligible": False}
-
     timestamps.sort()
-    gap_runs = 0
-    missing_bars = 0
+    gap_runs = missing_bars = 0
     for previous, current in zip(timestamps, timestamps[1:]):
         missing = (current - previous) // timeframe_seconds - 1
         if missing > 0:
             gap_runs += 1
             missing_bars += missing
-
     count = len(timestamps)
-    status = (
-        "HISTORY_GAPPED" if gap_runs or missing_bars else
-        "HISTORY_CONTIGUOUS" if count >= requested else
-        "INSUFFICIENT_HISTORY" if count else
-        "NO_HISTORICAL_CANDLES"
-    )
-    eligible = status == "HISTORY_CONTIGUOUS"
+    status = ("HISTORY_GAPPED" if gap_runs else
+              "HISTORY_CONTIGUOUS" if count >= requested else
+              "INSUFFICIENT_HISTORY" if count else "NO_HISTORICAL_CANDLES")
     return {
-        "status": status,
-        "candles_received": count,
-        "gap_runs": gap_runs,
+        "status": status, "candles_received": count, "gap_runs": gap_runs,
         "missing_bars": missing_bars,
         "first_timestamp": timestamps[0] if timestamps else None,
         "last_timestamp": timestamps[-1] if timestamps else None,
-        "signal_data_eligible": eligible,
+        "signal_data_eligible": status == "HISTORY_CONTIGUOUS",
     }
 
 
+async def fetch_paginated_candles(client, symbol: str, requested: int,
+                                  timeout: float, page_candles: int = PAGE_CANDLES,
+                                  overlap: int = PAGE_OVERLAP) -> list[dict]:
+    """Fetch overlapping, time-anchored server-history pages and deduplicate by timestamp.
+
+    The high-level candles() method is tick-backed and reaches about 333 M1 bars
+    because its 20,000-tick ceiling is roughly 20,000 seconds. The advanced
+    endpoint accepts a seconds-wide time window, so request bounded windows
+    and walk the end-time anchor backwards. Each endpoint call is one page.
+    """
+    if page_candles <= overlap or overlap < 0:
+        raise ValueError("page_candles must be greater than overlap.")
+    server_now = int(await asyncio.wait_for(client.get_server_time(), timeout=timeout))
+    latest_closed = (server_now // TIMEFRAME_SECONDS) * TIMEFRAME_SECONDS - TIMEFRAME_SECONDS
+    step = (page_candles - overlap) * TIMEFRAME_SECONDS
+    window = page_candles * TIMEFRAME_SECONDS
+    pages_needed = (requested + (page_candles - overlap) - 1) // (page_candles - overlap)
+    by_time: dict[int, dict] = {}
+    for page_index in range(pages_needed):
+        page_end = latest_closed - page_index * step
+        rows = await asyncio.wait_for(
+            client.get_candles_advanced(
+                symbol, TIMEFRAME_SECONDS, offset=window, time=page_end
+            ),
+            timeout=timeout,
+        )
+        if not isinstance(rows, (list, tuple)):
+            continue
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            raw_time = row.get("time", row.get("timestamp"))
+            try:
+                timestamp = int(raw_time)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if timestamp > 0 and timestamp % TIMEFRAME_SECONDS == 0:
+                by_time[timestamp] = row
+    return [by_time[timestamp] for timestamp in sorted(by_time)][-requested:]
+
+
 async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
-    session = os.getenv("PO_SESSION", "").strip()
-    uid = os.getenv("PO_UID", "").strip()
-    demo_flag = os.getenv("PO_IS_DEMO", "").strip()
+    session, uid = os.getenv("PO_SESSION", "").strip(), os.getenv("PO_UID", "").strip()
     if not session:
         raise RuntimeError("PO_SESSION is not configured.")
-    if demo_flag != "1":
+    if os.getenv("PO_IS_DEMO", "").strip() != "1":
         raise RuntimeError("Refusing diagnostic: PO_IS_DEMO must equal 1.")
     try:
         bov2_ssid = build_bov2_ssid(session, uid)
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
-
     try:
         from BinaryOptionsToolsV2 import PocketOptionAsync
     except ImportError as exc:
@@ -154,19 +168,18 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
     results = []
     try:
         await asyncio.wait_for(client.wait_for_assets(timeout=min(timeout, 60)), timeout=timeout)
-        # This is a synchronous local-state check on PocketOptionAsync.
         if client.is_demo() is not True:
             raise RuntimeError("Refusing historical requests: SDK did not confirm DEMO mode.")
-
         for index, (symbol, market) in enumerate(targets, start=1):
             row = {"symbol": symbol, "market": market, "status": "NOT_TESTED",
                    "candles_received": 0, "gap_runs": None, "missing_bars": None,
                    "first_timestamp": None, "last_timestamp": None,
-                   "signal_data_eligible": False, "error": None}
+                   "signal_data_eligible": False, "error": None,
+                   "history_method": "time_anchored_advanced_pages"}
             try:
                 candles = await asyncio.wait_for(
-                    client.candles(symbol, 60, count=candle_limit),
-                    timeout=timeout,
+                    fetch_paginated_candles(client, symbol, candle_limit, timeout),
+                    timeout=timeout * 5,
                 )
                 row.update(assess_candles(candles, candle_limit))
             except asyncio.TimeoutError:
@@ -180,7 +193,6 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
         try:
             await asyncio.wait_for(client.shutdown(), timeout=15)
         except Exception:
-            # Do not leak SDK shutdown details or session data into CI logs.
             print("SDK shutdown reported an error; diagnostic remains read-only.")
 
     statuses = [row["status"] for row in results]
@@ -188,8 +200,8 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
         "application": "SPECTRA-AI",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "provider": "Pocket Option via BinaryOptionsToolsV2",
-        "account_mode": "DEMO",
-        "timeframe": "1m",
+        "history_method": "time_anchored_advanced_pages",
+        "account_mode": "DEMO", "timeframe": "1m",
         "requested_candles_per_asset": candle_limit,
         "candidate_assets": len(results),
         "history_contiguous": statuses.count("HISTORY_CONTIGUOUS"),
@@ -199,12 +211,9 @@ async def run_diagnostic(targets, candle_limit: int, timeout: float) -> dict:
         "invalid_history": statuses.count("INVALID_HISTORY"),
         "request_timeouts": statuses.count("REQUEST_TIMEOUT"),
         "request_failures": statuses.count("REQUEST_FAILED"),
-        "signal_data_eligible": sum(row["signal_data_eligible"] for row in results),
-        "assets": results,
-        "research_only": True,
-        "trading_enabled": False,
-        "orders_placed": False,
-        "raw_prices_recorded": False,
+        "signal_data_eligible": sum(item["signal_data_eligible"] for item in results),
+        "assets": results, "research_only": True, "trading_enabled": False,
+        "orders_placed": False, "raw_prices_recorded": False,
         "credentials_recorded": False,
     }
 
@@ -226,7 +235,6 @@ def main() -> int:
         report = asyncio.run(run_diagnostic(targets, args.candles, args.timeout))
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
-
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")
