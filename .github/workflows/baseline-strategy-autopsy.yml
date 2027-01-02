@@ -7,6 +7,10 @@ on:
   pull_request:
     branches:
       - "integration/**"
+    paths:
+      - "scripts/baseline_strategy_autopsy.py"
+      - "tests/test_baseline_strategy_autopsy.py"
+      - ".github/workflows/baseline-strategy-autopsy.yml"
   workflow_dispatch:
     inputs:
       source_run_id:
