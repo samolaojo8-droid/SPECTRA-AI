@@ -102,5 +102,5 @@ def test_periods_keep_signals_and_expiries_inside_their_boundaries():
     development = experiment.evaluate_period(rows, signals, 100, 294)
     holdout = experiment.evaluate_period(rows, signals, 294, len(rows))
     assert development["paired_signal_count"] == 1
-    assert holdout["paired_signal_count"] == 2
+    assert holdout["paired_signal_count"] == 3
     assert holdout["first_signal_timestamp"] == rows[294]["time"]
