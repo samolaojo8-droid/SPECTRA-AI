@@ -208,7 +208,7 @@ async def main():
     args.output_dir.mkdir(parents=True, exist_ok=True)
     write_candles(args.output_dir / "forward_candles.csv", candles)
 
-    backtester = Backtester(minimum_history=60, minimum_score=80, extended_indicators=True)
+    backtester = Backtester(minimum_history=60, minimum_score=100, extended_indicators=True)
     backtest = backtester.run(
         candles=candles,
         symbol=args.symbol.upper(),
@@ -257,6 +257,17 @@ async def main():
         "symbol": args.symbol.upper(),
         "market": args.market,
         "timeframe": "1m",
+        "baseline_strategy": {
+            "name": "original_four_indicator_confluence",
+            "ema20": "price must be above EMA20 for BUY or below EMA20 for SELL",
+            "ema50": "EMA20 must be above EMA50 for BUY or below EMA50 for SELL",
+            "rsi14": "BUY 52-65; SELL 35-48",
+            "williams_fractals": "confirmed five-candle structure; two right-side candles required",
+            "qualification": "all four checks pass; score exactly 100",
+            "timeframe": "1m",
+            "expiration": "1m",
+        },
+        "outcome_method": "OHLC_PROXY_NOT_VERIFIED_PLATFORM_SETTLEMENT; entry next candle open and exit expiry candle close",
         "retrieved_at": datetime.now(timezone.utc).isoformat(),
         "dataset_sha256": dataset_sha256,
         **collection,
@@ -266,6 +277,8 @@ async def main():
             "Only completed one-minute candles are accepted; any data gap invalidates the run.",
             "The final extra candle is collected so the last eligible signal can reach its one-minute outcome.",
             "Actual payout is not retrieved or modelled; break-even values are reference scenarios only.",
+            "Outcomes are OHLC candle proxies, not verified Pocket Option demo trade settlements.",
+            "The forward baseline backtester requires score 100; the production four-check StrategyEngine emits BUY/SELL only when all four checks pass.",
             "Wilson intervals do not correct for temporal dependence or repeated research decisions.",
         ],
     }
