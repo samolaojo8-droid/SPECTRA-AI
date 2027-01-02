@@ -1,6 +1,9 @@
 name: SPECTRA-AI Baseline Filter and Entry Timing Research
 
 on:
+  push:
+    branches:
+      - "research/baseline-filter-timing"
   pull_request:
     branches:
       - "integration/**"
