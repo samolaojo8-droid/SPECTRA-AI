@@ -65,6 +65,12 @@ jobs:
             --input-dir artifacts/source/candles \
             --output artifacts/trend-pullback/report.json
 
+      - name: Run chronological development versus unseen holdout validation
+        run: |
+          python scripts/chronological_validation.py \
+            --input-dir artifacts/source/candles \
+            --output artifacts/chronological-validation/report.json
+
       - name: Upload baseline and research strategy reports
         uses: actions/upload-artifact@v4
         with:
@@ -73,5 +79,6 @@ jobs:
             artifacts/corrected-baseline-backtest.json
             artifacts/paired-expiration-comparison/report.json
             artifacts/trend-pullback/report.json
+            artifacts/chronological-validation/report.json
           if-no-files-found: error
           retention-days: 30
