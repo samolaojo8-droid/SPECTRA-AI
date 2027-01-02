@@ -1,0 +1,95 @@
+name: SPECTRA-AI Production Baseline Strategy Autopsy
+
+on:
+  push:
+    branches:
+      - "research/baseline-strategy-autopsy"
+  pull_request:
+    branches:
+      - "integration/**"
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Verified 1,500-candle BOV2 DEMO history run"
+        required: true
+        default: "53258021137"
+        type: string
+      artifact_name:
+        description: "Candle artifact from the selected source run"
+        required: true
+        default: "spectra-bov2-history-diagnostic-53258021137"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  autopsy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout diagnostic implementation
+        uses: actions/checkout@v4
+        with:
+          ref: research/baseline-strategy-autopsy
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pandas numpy pytest
+
+      - name: Run focused autopsy tests
+        run: pytest tests/test_baseline_strategy_autopsy.py -q
+
+      - name: Download verified historical DEMO candles
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name || 'spectra-bov2-history-diagnostic-53258021137' }}
+          run-id: ${{ inputs.source_run_id || '53258021137' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: artifacts/source
+
+      - name: Verify source coverage and identity
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id || '53258021137' }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.artifact_name || 'spectra-bov2-history-diagnostic-53258021137' }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          files = sorted(Path("artifacts/source/candles").glob("*.json"))
+          if not files:
+              raise SystemExit("No candle JSON files found.")
+          counts = []
+          for path in files:
+              data = json.loads(path.read_text(encoding="utf-8"))
+              if data.get("timeframe") != "1m":
+                  raise SystemExit(f"Unexpected timeframe in {path.name}")
+              counts.append(len(data.get("candles", [])))
+          print("Source run:", os.environ["SOURCE_RUN_ID"])
+          print("Source artifact:", os.environ["SOURCE_ARTIFACT_NAME"])
+          print("Assets:", len(files), "minimum candles:", min(counts),
+                "maximum candles:", max(counts), "total:", sum(counts))
+          if len(files) < 100 or min(counts) < 1000:
+              raise SystemExit("Source does not meet the expected broad 1,000+ candle coverage.")
+          PY
+
+      - name: Run unchanged baseline strategy autopsy
+        run: |
+          python scripts/baseline_strategy_autopsy.py \
+            --input-dir artifacts/source/candles \
+            --output artifacts/baseline-autopsy/report.json
+
+      - name: Upload full per-signal autopsy
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-baseline-strategy-autopsy-${{ github.run_id }}
+          path: artifacts/baseline-autopsy/
+          if-no-files-found: warn
+          retention-days: 30
