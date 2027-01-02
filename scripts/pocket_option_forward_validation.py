@@ -23,6 +23,7 @@ from data.market_data import MarketDataClient, MarketDataError
 from engine.backtester import Backtester
 from engine.seven_component_strategy import SevenComponentStrategyEngine
 from research.forward_validation import ForwardValidationEngine
+from research.demo_observation_ledger import build_observation_ledger, write_observation_ledger
 
 
 def parse_args():
@@ -231,6 +232,16 @@ async def main():
         timeframe_seconds=60,
     )
 
+    ledger_entries = build_observation_ledger(
+        backtest["results"],
+        symbol=args.symbol,
+        market=args.market,
+        timeframe_seconds=60,
+        expiry_seconds=60,
+        dataset_sha256=dataset_sha256,
+    )
+    write_observation_ledger(args.output_dir / "demo_observation_ledger.jsonl", ledger_entries)
+
     validation = ForwardValidationEngine(
         minimum_decisive=30,
         full_validation_minimum=100,
@@ -299,6 +310,8 @@ async def main():
     print("Seven-component candidate win rate:", validation["seven_component_candidate"]["statistics"]["win_rate_percent"])
     print("Forward validation report:", args.output_dir / "forward_validation.json")
     print("Forward candles:", args.output_dir / "forward_candles.csv")
+    print("DEMO observation ledger entries:", len(ledger_entries))
+    print("DEMO observation ledger:", args.output_dir / "demo_observation_ledger.jsonl")
     print("Decision:", validation["decision"])
     print("Research only: true")
     print("Trading enabled: false")
