@@ -16,7 +16,11 @@ def _epoch(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return int(value)
+        number = float(value)
+        # Broker APIs sometimes serialize Unix milliseconds instead of seconds.
+        if abs(number) >= 100_000_000_000:
+            number /= 1000
+        return int(number)
     if isinstance(value, str):
         raw = value.strip()
         try:
@@ -183,6 +187,25 @@ def match_demo_settlements(
             "unknown_matched_outcomes": sum(x["outcome"] == "UNKNOWN" for x in matched),
         },
         "matched_trades": matched,
+        # Flat records are directly consumable by trade_outcome_autopsy.py.
+        "autopsy_input_records": [
+            {
+                "signal_id": item["signal"].get("signal_id"),
+                "outcome": item["outcome"],
+                "platform_settlement_verified": item["platform_settlement_verified"],
+                "verified_as_closed_deal": item["verified_as_closed_deal"],
+                "outcome_source": item["outcome_source"],
+                "strategy_family": item["strategy_family"],
+                "diagnostics": item["diagnostics"],
+                "symbol": item["symbol"],
+                "market": item["market"],
+                "direction": item["direction"],
+                "signal_time": item["signal_time"],
+                "trade_id": item["trade_id"],
+                "source": "BINARYOPTIONSTOOLSV2_CLOSED_DEALS_CACHE",
+            }
+            for item in matched
+        ],
         "ambiguous_signals": ambiguous_signals,
         "unmatched_signals": unmatched_signals,
         "unmatched_closed_deals": unmatched_deals,
