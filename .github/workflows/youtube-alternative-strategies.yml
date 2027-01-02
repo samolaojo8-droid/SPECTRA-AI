@@ -1,6 +1,9 @@
 name: YouTube Alternative Strategy Research
 
 on:
+  push:
+    branches:
+      - research/youtube-alternative-strategies
   workflow_dispatch:
     inputs:
       source_run_id:
