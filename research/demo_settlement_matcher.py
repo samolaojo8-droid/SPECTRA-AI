@@ -24,7 +24,7 @@ def _epoch(value: Any) -> int | None:
     if isinstance(value, str):
         raw = value.strip()
         try:
-            return int(float(raw))
+            return _epoch(float(raw))
         except ValueError:
             pass
         try:
