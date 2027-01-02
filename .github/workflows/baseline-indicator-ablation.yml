@@ -1,0 +1,81 @@
+name: SPECTRA-AI Baseline Indicator Ablation
+
+on:
+  pull_request:
+    branches:
+      - "integration/**"
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Verified 1,500-candle BOV2 DEMO history run"
+        required: true
+        default: "53258021137"
+        type: string
+      artifact_name:
+        description: "Candle artifact from the selected source run"
+        required: true
+        default: "spectra-bov2-history-diagnostic-53258021137"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  ablation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout ablation implementation
+        uses: actions/checkout@v4
+        with:
+          ref: research/baseline-indicator-ablation
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pandas numpy pytest
+
+      - name: Run ablation parity tests
+        run: pytest tests/test_baseline_indicator_ablation.py -q
+
+      - name: Download verified historical DEMO candles
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name || 'spectra-bov2-history-diagnostic-53258021137' }}
+          run-id: ${{ inputs.source_run_id || '53258021137' }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: artifacts/source
+
+      - name: Verify source coverage
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          files = sorted(Path("artifacts/source/candles").glob("*.json"))
+          if len(files) < 100:
+              raise SystemExit("Expected at least 100 historical assets.")
+          counts = [len(json.loads(p.read_text())["candles"]) for p in files]
+          if min(counts) < 1000:
+              raise SystemExit("Expected at least 1,000 candles per asset.")
+          print(f"Verified {len(files)} assets, {sum(counts)} candles.")
+          PY
+
+      - name: Run four-indicator ablation
+        run: |
+          python scripts/baseline_indicator_ablation.py \
+            --input-dir artifacts/source/candles \
+            --output artifacts/baseline-ablation/report.json
+
+      - name: Upload ablation report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-baseline-indicator-ablation-${{ github.run_id }}
+          path: artifacts/baseline-ablation/
+          if-no-files-found: warn
+          retention-days: 30
