@@ -6,6 +6,7 @@ from data.market_data import MarketDataClient, MarketDataError
 from engine.indicators import IndicatorEngine
 from engine.strategy import StrategyEngine
 from engine.seven_component_strategy import SevenComponentStrategyEngine
+from research.trade_autopsy import build_trade_snapshot
 
 
 logger = logging.getLogger("SPECTRA.PIPELINE")
@@ -91,7 +92,18 @@ class AnalysisPipeline:
             )
 
             research_result = None
+            diagnostic_snapshot = None
             if include_research:
+                try:
+                    diagnostic_snapshot = build_trade_snapshot(
+                        candles, indicator_result, strategy_result
+                    )
+                except (KeyError, TypeError, ValueError, ArithmeticError):
+                    logger.exception("Point-in-time diagnostic snapshot failed for %s", symbol)
+                    diagnostic_snapshot = {
+                        "available": False,
+                        "reason": "DIAGNOSTIC_SNAPSHOT_CALCULATION_FAILED",
+                    }
                 extended_indicators = self.indicators.analyze_extended(dataframe)
                 research_result = SevenComponentStrategyEngine.analyze(
                     dataframe,
@@ -129,6 +141,7 @@ class AnalysisPipeline:
                 "indicators": indicator_result,
 
                 "strategy": strategy_result,
+                **({"diagnostics": diagnostic_snapshot} if include_research else {}),
 
                 **({"seven_component_research": research_result} if include_research else {}),
 
