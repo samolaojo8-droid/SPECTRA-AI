@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from research.trade_outcome_autopsy import analyze_trade_records, read_jsonl
+from research.trade_outcome_autopsy import analyze_trade_records, read_jsonl, read_trade_records
 
 
 def make_record(outcome, index, *, regime="TRENDING_UP", verified=False):
@@ -86,3 +86,20 @@ def test_jsonl_reader_rejects_invalid_json(tmp_path):
     path.write_text('{"outcome":"WIN"}\nnot-json\n', encoding="utf-8")
     with pytest.raises(ValueError, match="line 2"):
         read_jsonl(path)
+
+
+
+def test_reconciliation_json_is_directly_consumable_by_autopsy(tmp_path):
+    path = tmp_path / "reconciliation.json"
+    record = make_record("WIN", 1, verified=True)
+    path.write_text(json.dumps({
+        "report_type": "DEMO_CLOSED_DEAL_TO_SIGNAL_RECONCILIATION",
+        "autopsy_input_records": [record],
+    }), encoding="utf-8")
+
+    rows = read_trade_records(path)
+    report = analyze_trade_records(rows)
+
+    assert len(rows) == 1
+    assert report["summary"]["wins"] == 1
+    assert report["summary"]["platform_verified_records"] == 1
