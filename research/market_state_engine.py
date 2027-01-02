@@ -35,8 +35,8 @@ def analyze_market_state(candles: pd.DataFrame) -> dict:
     if missing: raise ValueError(f"Missing OHLC columns: {sorted(missing)}")
     f=candles.copy().reset_index(drop=True)
     for col in REQUIRED: f[col]=pd.to_numeric(f[col],errors="coerce")
-    if len(f)<100 or not np.isfinite(f[list(REQUIRED)].to_numpy()).all():
-        raise ValueError("At least 100 valid finite OHLC candles are required")
+    if len(f)<250 or not np.isfinite(f[list(REQUIRED)].to_numpy()).all():
+        raise ValueError("At least 250 valid finite OHLC candles are required")
     if (f[list(REQUIRED)]<=0).any().any() or (f.high<f[["open","low","close"]].max(axis=1)).any() or (f.low>f[["open","high","close"]].min(axis=1)).any():
         raise ValueError("Invalid OHLC geometry")
     close=f.close
@@ -75,9 +75,12 @@ def analyze_market_state(candles: pd.DataFrame) -> dict:
     trend_strength="strong" if a>=25 and er>=0.30 else ("weak" if a<18 or er<0.20 else "moderate")
     volatility="high" if vr>=1.5 else ("low" if vr<=0.70 else "normal")
     momentum="bullish" if r>=55 else ("bearish" if r<=45 else "neutral")
-    candle_quality="directional" if vals(body)>=0.60 else ("wick_dominated" if max(vals(upper),vals(lower))>=0.55 else "mixed")
+    body_v, upper_v, lower_v = vals(body), vals(upper), vals(lower)
+    if body_v is None or upper_v is None or lower_v is None:
+        candle_quality="unclassified"
+    else:
+        candle_quality="directional" if body_v>=0.60 else ("wick_dominated" if max(upper_v,lower_v)>=0.55 else "mixed")
     structure="breakout_up" if bool(breakout_up.iloc[-1]) else ("breakout_down" if bool(breakout_down.iloc[-1]) else "inside_recent_range")
-    data_quality="pass"
     eligible=[]
     if trend in ("strong_bullish_alignment","strong_bearish_alignment") and a>=18 and volatility!="high":
         eligible.extend(["trend_pullback","triple_ema_stochastic"])
