@@ -66,6 +66,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spectra-baseline-filter-timing-${{ github.run_id }}
-          path: artifacts/filter-evaluation/ artifacts/entry-timing/
+          path: |\n            artifacts/filter-evaluation/\n            artifacts/entry-timing/
           if-no-files-found: warn
           retention-days: 30
