@@ -1,4 +1,5 @@
 import asyncio
+import io
 import logging
 import os
 
@@ -175,6 +176,33 @@ async def start(
     await update.message.reply_text(
         WELCOME_MESSAGE,
         reply_markup=main_menu(),
+    )
+
+
+async def export_autopsy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Send only the requesting Telegram chat's own signal observations."""
+    repository = context.application.bot_data.get("signal_history_repository")
+    if repository is None:
+        await update.effective_message.reply_text("Signal history storage is unavailable.")
+        return
+    try:
+        payload = repository.autopsy_jsonl(chat_id=update.effective_chat.id, limit=10000)
+    except Exception:
+        logger.exception("Could not export signal autopsy data.")
+        await update.effective_message.reply_text("Signal export failed. No data was changed.")
+        return
+    if not payload:
+        await update.effective_message.reply_text("No signal observations are available to export yet.")
+        return
+    document = io.BytesIO(payload.encode("utf-8"))
+    document.name = "spectra_signal_observations.jsonl"
+    await update.effective_message.reply_document(
+        document=document,
+        caption=(
+            "SPECTRA signal observations with point-in-time diagnostics. "
+            "These are signals, not proof of executed trades. Outcomes remain unverified "
+            "until matched against a read-only DEMO closed-deal snapshot."
+        ),
     )
 
 
@@ -651,6 +679,9 @@ async def button_handler(
                         quote_timestamp=datetime.fromtimestamp(float(live_quote["timestamp"]), timezone.utc),
                         planned_entry_at=entry_time,
                         planned_expiry_at=expiry_time,
+                        diagnostics=fresh.get("diagnostics"),
+                        strategy_family="original_four_indicator_confluence",
+                        qualification_score=fresh.get("score"),
                     )
 
                     await query.message.reply_text(
@@ -1201,6 +1232,10 @@ def run():
 
     application.add_handler(
         CommandHandler("help", help_command)
+    )
+
+    application.add_handler(
+        CommandHandler("export_autopsy", export_autopsy_command)
     )
 
     application.add_handler(
