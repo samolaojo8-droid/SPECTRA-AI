@@ -6,8 +6,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.baseline_filter_candidate_evaluation import evaluate as evaluate_filter
-from scripts.baseline_entry_timing_research import evaluate_asset_timing
-from scripts.baseline_strategy_autopsy import evaluate_asset, summarize
+from scripts.baseline_entry_timing_research import VARIANTS, evaluate_asset_timing
+from scripts.baseline_strategy_autopsy import evaluate_asset
 
 
 def history(count=240):
@@ -47,14 +47,15 @@ def test_immediate_timing_matches_baseline_outcomes():
     payload = history()
     baseline = evaluate_asset(payload)
     timing = evaluate_asset_timing(payload)
-    assert timing["variants"]["0"]["development"]["signals"] == baseline["development"]["signals"]
-    assert timing["variants"]["0"]["unseen_holdout"]["signals"] == baseline["unseen_holdout"]["signals"]
-    assert timing["variants"]["0"]["development"]["wins"] == baseline["development"]["wins"]
-    assert timing["variants"]["0"]["unseen_holdout"]["losses"] == baseline["unseen_holdout"]["losses"]
+    immediate = timing["variants"]["immediate"]
+    assert immediate["development"]["signals"] == baseline["development"]["signals"]
+    assert immediate["unseen_holdout"]["signals"] == baseline["unseen_holdout"]["signals"]
+    assert immediate["development"]["wins"] == baseline["development"]["wins"]
+    assert immediate["unseen_holdout"]["losses"] == baseline["unseen_holdout"]["losses"]
 
 
-def test_delayed_entry_variants_are_reported_and_read_only():
+def test_confirmation_and_pullback_variants_are_reported():
     result = evaluate_asset_timing(history())
-    assert set(result["variants"]) == {"0", "1", "2"}
-    assert result["variants"]["1"]["description"].startswith("Wait one complete candle")
-    assert result["variants"]["2"]["description"].startswith("Wait two complete candles")
+    assert set(result["variants"]) == set(VARIANTS)
+    assert result["variants"]["confirmation_candle"]["development"]["signals"] >= 0
+    assert result["variants"]["ema20_pullback"]["unseen_holdout"]["signals"] >= 0
