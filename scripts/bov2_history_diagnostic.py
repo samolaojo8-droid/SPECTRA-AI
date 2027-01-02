@@ -24,6 +24,14 @@ DEFAULT_TARGETS = (
 TIMEFRAME_SECONDS = 60
 PAGE_CANDLES = 140
 PAGE_OVERLAP = 2
+MAX_CANDLE_REQUEST = 3000
+
+
+def validate_candle_limit(value: int) -> int:
+    """Accept the published workflow depths while bounding request size."""
+    if not 60 <= value <= MAX_CANDLE_REQUEST:
+        raise ValueError(f"--candles must be between 60 and {MAX_CANDLE_REQUEST}.")
+    return value
 
 
 def parse_targets(value: str) -> list[tuple[str, str]]:
@@ -293,8 +301,10 @@ def main() -> int:
     parser.add_argument("--export-candles", default=None,
                         help="Optional directory for raw OHLC JSON exports of contiguous eligible histories.")
     args = parser.parse_args()
-    if not 60 <= args.candles <= 500:
-        parser.error("--candles must be between 60 and 500.")
+    try:
+        validate_candle_limit(args.candles)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not 10 <= args.timeout <= 180:
         parser.error("--timeout must be between 10 and 180 seconds.")
     async def execute():

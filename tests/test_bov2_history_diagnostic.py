@@ -4,7 +4,7 @@ import pytest
 
 from scripts.bov2_history_diagnostic import (
     assess_candles, build_bov2_ssid, fetch_paginated_candles, parse_targets,
-    targets_from_catalog,
+    targets_from_catalog, validate_candle_limit,
 )
 
 
@@ -145,3 +145,14 @@ def test_targets_from_catalogue_adds_otc_suffix_and_deduplicates():
 def test_targets_from_empty_catalogue_fail_closed():
     with pytest.raises(ValueError, match="No active"):
         targets_from_catalog({"assets": []})
+
+
+@pytest.mark.parametrize("value", [60, 500, 1000, 1500, 3000])
+def test_candle_limit_accepts_published_workflow_depths(value):
+    assert validate_candle_limit(value) == value
+
+
+@pytest.mark.parametrize("value", [59, 3001])
+def test_candle_limit_rejects_out_of_range_values(value):
+    with pytest.raises(ValueError, match="between 60 and 3000"):
+        validate_candle_limit(value)
