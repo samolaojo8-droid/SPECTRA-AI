@@ -60,7 +60,7 @@ jobs:
             --input artifacts/autopsy/report.json \
             --output artifacts/filter-evaluation/report.json
 
-      - name: Evaluate immediate and delayed entry timing
+      - name: Evaluate immediate, delayed, confirmation and EMA20 pullback timing
         run: |
           python scripts/baseline_entry_timing_research.py \
             --input-dir artifacts/source/candles \
@@ -71,6 +71,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spectra-baseline-filter-timing-${{ github.run_id }}
-          path: |\n            artifacts/filter-evaluation/\n            artifacts/entry-timing/
+          path: |
+            artifacts/filter-evaluation/
+            artifacts/entry-timing/
           if-no-files-found: warn
           retention-days: 30
