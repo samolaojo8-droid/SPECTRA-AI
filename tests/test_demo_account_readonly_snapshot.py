@@ -1,3 +1,5 @@
+import asyncio
+
 import pytest
 
 from scripts.demo_account_readonly_snapshot import collect_demo_account_snapshot
@@ -29,8 +31,7 @@ class FakeClient:
         return self._deals
 
 
-@pytest.mark.asyncio
-async def test_snapshot_collects_payout_and_sanitized_closed_deals():
+def test_snapshot_collects_payout_and_sanitized_closed_deals():
     deals = [{
         "id": "demo-trade-1",
         "asset": "EURUSD_otc",
@@ -44,11 +45,11 @@ async def test_snapshot_collects_payout_and_sanitized_closed_deals():
         "amount": 1.0,
         "account_id": "must-not-be-exported",
     }]
-    result = await collect_demo_account_snapshot(
+    result = asyncio.run(collect_demo_account_snapshot(
         "demo-session",
         client_factory=lambda ssid: FakeClient(ssid, deals=deals),
         expected_demo_env="1",
-    )
+    ))
     assert result["sdk_demo_confirmed"] is True
     assert result["payouts"]["assets"][0]["verified"] is True
     assert result["closed_deals"]["count"] == 1
@@ -60,31 +61,28 @@ async def test_snapshot_collects_payout_and_sanitized_closed_deals():
     assert result["execution_safety"]["buy_called"] is False
 
 
-@pytest.mark.asyncio
-async def test_refuses_when_environment_is_not_demo():
+def test_refuses_when_environment_is_not_demo():
     with pytest.raises(RuntimeError, match="PO_IS_DEMO"):
-        await collect_demo_account_snapshot(
+        asyncio.run(collect_demo_account_snapshot(
             "session",
             client_factory=lambda ssid: FakeClient(ssid),
             expected_demo_env="0",
-        )
+        ))
 
 
-@pytest.mark.asyncio
-async def test_refuses_when_sdk_does_not_confirm_demo():
+def test_refuses_when_sdk_does_not_confirm_demo():
     with pytest.raises(RuntimeError, match="SDK does not confirm"):
-        await collect_demo_account_snapshot(
+        asyncio.run(collect_demo_account_snapshot(
             "session",
             client_factory=lambda ssid: FakeClient(ssid, demo=False),
             expected_demo_env="1",
-        )
+        ))
 
 
-@pytest.mark.asyncio
-async def test_invalid_payout_is_not_marked_verified():
-    result = await collect_demo_account_snapshot(
+def test_invalid_payout_is_not_marked_verified():
+    result = asyncio.run(collect_demo_account_snapshot(
         "session",
         client_factory=lambda ssid: FakeClient(ssid, payouts={"BAD": 120}),
         expected_demo_env="1",
-    )
+    ))
     assert result["payouts"]["assets"][0]["verified"] is False
