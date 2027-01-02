@@ -210,9 +210,28 @@ def analyze_trade_records(
     }
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
+def read_trade_records(path: Path) -> list[dict[str, Any]]:
+    """Read JSONL records or a matcher reconciliation JSON report."""
+    raw = path.read_text(encoding="utf-8")
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError:
+        document = None
+
+    if isinstance(document, dict):
+        rows = document.get("autopsy_input_records")
+        if rows is None:
+            rows = document.get("matched_trades")
+        if not isinstance(rows, list):
+            raise ValueError(
+                "JSON report must contain an autopsy_input_records or matched_trades list."
+            )
+        if not all(isinstance(row, dict) for row in rows):
+            raise ValueError("Every matched trade record must be an object.")
+        return rows
+
     rows = []
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(raw.splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -227,11 +246,11 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", required=True, type=Path, help="Normalized trade records in JSONL format.")
+    parser.add_argument("--input", required=True, type=Path, help="Normalized trade JSONL or DEMO settlement reconciliation JSON.")
     parser.add_argument("--output", default=Path("artifacts/trade-autopsy/report.json"), type=Path)
     parser.add_argument("--minimum-group-sample", type=int, default=10)
     args = parser.parse_args()
-    report = analyze_trade_records(read_jsonl(args.input), minimum_group_sample=args.minimum_group_sample)
+    report = analyze_trade_records(read_trade_records(args.input), minimum_group_sample=args.minimum_group_sample)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print("Trade-by-trade autopsy complete.")
