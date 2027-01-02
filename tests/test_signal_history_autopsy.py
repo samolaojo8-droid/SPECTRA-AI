@@ -52,37 +52,38 @@ def test_existing_database_is_migrated_without_losing_signal_rows(tmp_path):
 
     path = tmp_path / "legacy.sqlite"
     engine = create_engine(f"sqlite:///{path}")
-    engine.connect().exec_driver_sql("""
-        CREATE TABLE signal_history_records (
-            id INTEGER PRIMARY KEY,
-            signal_id VARCHAR(36) NOT NULL,
-            chat_id VARCHAR(64) NOT NULL,
-            symbol VARCHAR(40) NOT NULL,
-            market VARCHAR(10) NOT NULL,
-            direction VARCHAR(8) NOT NULL,
-            timeframe VARCHAR(10) NOT NULL,
-            expiration VARCHAR(10) NOT NULL,
-            payout_percent FLOAT NOT NULL,
-            reference_price FLOAT NOT NULL,
-            quote_timestamp DATETIME NOT NULL,
-            planned_entry_at DATETIME NOT NULL,
-            planned_expiry_at DATETIME NOT NULL,
-            entry_price FLOAT,
-            expiry_price FLOAT,
-            outcome VARCHAR(24) NOT NULL,
-            verification_note TEXT NOT NULL,
-            created_at DATETIME NOT NULL
-        )
-    """)
-    engine.connect().exec_driver_sql("""
-        INSERT INTO signal_history_records
-        (id, signal_id, chat_id, symbol, market, direction, timeframe, expiration,
-         payout_percent, reference_price, quote_timestamp, planned_entry_at,
-         planned_expiry_at, outcome, verification_note, created_at)
-        VALUES (1, 'old-id', '123', 'EURUSD', 'NORMAL', 'BUY', '1m', '1m',
-                85, 1.1, '2027-01-02 12:00:00', '2027-01-02 12:01:00',
-                '2027-01-02 12:02:00', 'UNVERIFIED', 'legacy', '2027-01-02 12:00:00')
-    """)
+    with engine.begin() as connection:
+        connection.exec_driver_sql("""
+            CREATE TABLE signal_history_records (
+                id INTEGER PRIMARY KEY,
+                signal_id VARCHAR(36) NOT NULL,
+                chat_id VARCHAR(64) NOT NULL,
+                symbol VARCHAR(40) NOT NULL,
+                market VARCHAR(10) NOT NULL,
+                direction VARCHAR(8) NOT NULL,
+                timeframe VARCHAR(10) NOT NULL,
+                expiration VARCHAR(10) NOT NULL,
+                payout_percent FLOAT NOT NULL,
+                reference_price FLOAT NOT NULL,
+                quote_timestamp DATETIME NOT NULL,
+                planned_entry_at DATETIME NOT NULL,
+                planned_expiry_at DATETIME NOT NULL,
+                entry_price FLOAT,
+                expiry_price FLOAT,
+                outcome VARCHAR(24) NOT NULL,
+                verification_note TEXT NOT NULL,
+                created_at DATETIME NOT NULL
+            )
+        """)
+        connection.exec_driver_sql("""
+            INSERT INTO signal_history_records
+            (id, signal_id, chat_id, symbol, market, direction, timeframe, expiration,
+             payout_percent, reference_price, quote_timestamp, planned_entry_at,
+             planned_expiry_at, outcome, verification_note, created_at)
+            VALUES (1, 'old-id', '123', 'EURUSD', 'NORMAL', 'BUY', '1m', '1m',
+                    85, 1.1, '2027-01-02 12:00:00', '2027-01-02 12:01:00',
+                    '2027-01-02 12:02:00', 'UNVERIFIED', 'legacy', '2027-01-02 12:00:00')
+        """)
     engine.dispose()
 
     migrated = SignalHistoryRepository(database_url=f"sqlite:///{path}")
