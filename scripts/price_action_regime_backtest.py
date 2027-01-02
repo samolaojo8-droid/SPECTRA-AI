@@ -166,7 +166,16 @@ def evaluate_candidates(rows: list[dict[str, Any]], candidates: dict[str, list[d
                 entry = rows[i + 1]["open"]
                 expiry = rows[i + horizon]["close"]
                 trades.append({**signal, "outcome": classify(signal["direction"], entry, expiry)})
-            by_horizon[str(horizon)] = summarize(trades)
+            regime_groups = {}
+            for regime in ("LOW", "NORMAL", "HIGH"):
+                regime_trades = [
+                    trade for trade in trades
+                    if trade["volatility_regime"] == regime
+                ]
+                regime_groups[regime] = summarize(regime_trades)
+            metrics = summarize(trades)
+            metrics["by_volatility_regime"] = regime_groups
+            by_horizon[str(horizon)] = metrics
         output[name] = {"candidate_count": len(eligible), "horizons_minutes": by_horizon}
     return output
 
@@ -196,7 +205,17 @@ def _aggregate_asset_results(assets: list[dict[str, Any]], period: str) -> dict[
             trades = ([{"outcome": "WIN"}] * sum(m["wins"] for m in metrics)
                       + [{"outcome": "LOSS"}] * sum(m["losses"] for m in metrics)
                       + [{"outcome": "PUSH"}] * sum(m["pushes"] for m in metrics))
-            result[name][str(horizon)] = summarize(trades)
+            combined = summarize(trades)
+            combined["by_volatility_regime"] = {}
+            for regime in ("LOW", "NORMAL", "HIGH"):
+                regime_metrics = [m["by_volatility_regime"][regime] for m in metrics]
+                regime_trades = (
+                    [{"outcome": "WIN"}] * sum(m["wins"] for m in regime_metrics)
+                    + [{"outcome": "LOSS"}] * sum(m["losses"] for m in regime_metrics)
+                    + [{"outcome": "PUSH"}] * sum(m["pushes"] for m in regime_metrics)
+                )
+                combined["by_volatility_regime"][regime] = summarize(regime_trades)
+            result[name][str(horizon)] = combined
     return result
 
 
