@@ -101,4 +101,4 @@ def write_observation_ledger(path: str | Path, entries: list[dict[str, Any]]) ->
     mode = "a" if destination.exists() else "w"
     with destination.open(mode, encoding="utf-8") as handle:
         for entry in entries:
-            handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\\n")
+            handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + chr(10))
