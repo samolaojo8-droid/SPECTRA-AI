@@ -244,6 +244,10 @@ def read_trade_records(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+# Backward-compatible name retained for existing JSONL callers and tests.
+read_jsonl = read_trade_records
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path, help="Normalized trade JSONL or DEMO settlement reconciliation JSON.")
