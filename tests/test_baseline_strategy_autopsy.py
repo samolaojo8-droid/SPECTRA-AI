@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.baseline_strategy_autopsy import evaluate_asset, run_directory, validate
+from scripts.baseline_strategy_autopsy import (\n    _features, _precompute_feature_rows, evaluate_asset, run_directory, validate\n)\nfrom engine.indicators import IndicatorEngine
 
 
 def history(count=180):
@@ -57,3 +57,28 @@ def test_directory_report_is_research_only(tmp_path):
     assert report["orders_placed"] is False
     assert report["methodology"]["no_parameter_tuning"] is True
     assert "unseen_holdout" in report
+
+
+def test_vectorized_features_match_reference_at_signal_time():
+    payload = history()
+    rows = payload["candles"]
+    frame = __import__("pandas").DataFrame(rows)
+    vectorized = _precompute_feature_rows(frame)
+    index = 140
+    prefix = rows[:index + 1]
+    indicators = IndicatorEngine.analyze(prefix)
+    reference = _features(prefix, indicators)
+    for key in (
+        "adx14", "atr14", "latest_upper_fractal_age_bars",
+        "latest_lower_fractal_age_bars",
+        "latest_upper_fractal_distance_atr",
+        "latest_lower_fractal_distance_atr",
+        "signal_candle_body_fraction", "signal_candle_range_atr",
+        "range_vs_prior20_median", "directional_efficiency5",
+    ):
+        actual = vectorized[index][key]
+        expected = reference[key]
+        if expected is None:
+            assert actual is None
+        else:
+            assert actual == pytest.approx(expected, rel=1e-7, abs=1e-9)
