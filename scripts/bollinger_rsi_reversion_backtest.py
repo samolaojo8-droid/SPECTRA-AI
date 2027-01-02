@@ -134,10 +134,12 @@ def evaluate_period(
     }
 
 
-def evaluate_asset(payload: dict[str, Any]) -> dict[str, Any]:
+def evaluate_asset(payload: dict[str, Any], minimum_candles: int = 1000) -> dict[str, Any]:
     rows = validate_history(payload)
-    if len(rows) < 400:
-        raise ValueError("At least 400 contiguous 1m candles are required.")
+    if len(rows) < minimum_candles:
+        raise ValueError(
+            f"History has {len(rows)} candles; at least {minimum_candles} are required."
+        )
     split = int(len(rows) * SPLIT_RATIO)
     signals = calculate_signals(rows)
     development = evaluate_period(rows, signals, WARMUP, split)
@@ -170,12 +172,12 @@ def aggregate(assets: list[dict[str, Any]], period: str) -> dict[str, Any]:
     return result
 
 
-def run_directory(input_dir: Path) -> dict[str, Any]:
+def run_directory(input_dir: Path, minimum_candles: int = 1000) -> dict[str, Any]:
     assets, rejected = [], []
     for path in sorted(input_dir.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-            assets.append(evaluate_asset(payload))
+            assets.append(evaluate_asset(payload, minimum_candles))
         except (ValueError, json.JSONDecodeError) as exc:
             rejected.append({"file": path.name, "reason": str(exc)})
     return {
@@ -183,6 +185,10 @@ def run_directory(input_dir: Path) -> dict[str, Any]:
         "experiment": "bollinger_rsi_mean_reversion_with_adx_range_filter",
         "assets_processed": len(assets), "assets_rejected": len(rejected),
         "total_candles": sum(a["total_candles"] for a in assets),
+        "minimum_candles_required": minimum_candles,
+        "candle_count_by_asset": {
+            f"{a['market']}:{a['symbol']}": a["total_candles"] for a in assets
+        },
         "development": aggregate(assets, "development"),
         "unseen_holdout": aggregate(assets, "unseen_holdout"),
         "asset_results": assets, "rejected_assets": rejected,
@@ -210,12 +216,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input-dir", required=True)
     parser.add_argument("--output", default="artifacts/bollinger-rsi-reversion/report.json")
+    parser.add_argument("--minimum-candles", type=int, default=1000)
     args = parser.parse_args()
-    report = run_directory(Path(args.input_dir))
+    if args.minimum_candles < 400:
+        parser.error("--minimum-candles must be at least 400.")
+    report = run_directory(Path(args.input_dir), args.minimum_candles)
     output = Path(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"Assets processed: {report['assets_processed']} | rejected: {report['assets_rejected']}")
+    print(f"Total candles: {report['total_candles']} | minimum per asset: {report['minimum_candles_required']}")
     print(f"Development paired signals: {report['development']['paired_signal_count']}")
     print(f"Unseen holdout paired signals: {report['unseen_holdout']['paired_signal_count']}")
     for expiry, metrics in report["unseen_holdout"]["expiration_results_minutes"].items():
