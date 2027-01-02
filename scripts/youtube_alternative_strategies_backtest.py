@@ -85,22 +85,25 @@ def outcome(direction,entry,exitp):
 
 def summarize(trades):
     w=sum(t=="WIN" for t in trades); l=sum(t=="LOSS" for t in trades); p=sum(t=="PUSH" for t in trades); n=w+l
-    return {"signals":len(trades),"wins":w,"losses":l,"pushes":p,
+    return {"signals":len(trades),"wins":w,"losses":l,"pushes":p,"decisive_trades":n,
       "win_rate_excluding_pushes_percent":round(100*w/n,4) if n else None,
       "break_even_payout_percent":round(100*l/w,4) if w else None,
       "hypothetical_roi_percent_by_payout":{str(x):round((w*x-100*l)/n,4) if n else None for x in PAYOUTS}}
 
 def eval_segment(f, sigs, start, end, stated_exp):
     # Outcomes must finish before segment boundary; next-bar-open entry.
-    valid=[i for i in range(max(start,WARMUP),min(end,len(f)-max(EXPIRIES))) if sigs[i]]
     results={}
+    counts={}
     for exp in sorted(set(EXPIRIES+(stated_exp,))):
+        # Require both next-open entry and expiry close to remain inside this segment.
+        valid=[i for i in range(max(start,WARMUP),min(end-exp,len(f)-exp)) if sigs[i]]
         ts=[]
         for i in valid:
             entry=float(f.open.iloc[i+1]); exitp=float(f.close.iloc[i+exp])
             ts.append(outcome(sigs[i],entry,exitp))
+        counts[str(exp)]=len(valid)
         results[str(exp)]=summarize(ts)
-    return {"candidate_signal_count":len(valid),"expiration_results_minutes":results}
+    return {"candidate_signal_counts_by_expiry":counts,"expiration_results_minutes":results}
 
 def main():
     ap=argparse.ArgumentParser(); ap.add_argument("--input-dir",required=True); ap.add_argument("--output",required=True); ap.add_argument("--minimum-candles",type=int,default=1000); a=ap.parse_args()
