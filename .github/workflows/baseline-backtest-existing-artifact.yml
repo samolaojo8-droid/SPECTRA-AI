@@ -6,12 +6,12 @@ on:
       source_run_id:
         description: "Successful history-collection workflow run ID"
         required: true
-        default: "53200551803"
+        default: "53258021137"
         type: string
       artifact_name:
         description: "Name of the existing history artifact"
         required: true
-        default: "spectra-bov2-history-diagnostic-53200551803"
+        default: "spectra-bov2-history-diagnostic-53258021137"
         type: string
 
 permissions:
@@ -22,7 +22,7 @@ jobs:
   backtest:
     name: Re-run baseline and research strategy experiments on existing candles
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Checkout corrected integration branch
         uses: actions/checkout@v4
