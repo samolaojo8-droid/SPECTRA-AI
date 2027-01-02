@@ -17,6 +17,51 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+def _validate_demo_ssid(ssid: str) -> str:
+    """Validate the SDK's full Socket.IO auth SSID without exposing its secret."""
+    value = ssid.strip()
+    if not value:
+        raise RuntimeError("PO_SESSION is empty. Set it to the full Pocket Option SSID.")
+    if not value.startswith("42["):
+        raise RuntimeError(
+            "PO_SESSION has the wrong format. BinaryOptionsToolsV2 requires the full "
+            "Socket.IO SSID beginning with 42[\"auth\",...], not a bare session cookie "
+            "or browser sessionToken value. Do not paste the secret into logs or chat."
+        )
+    try:
+        payload = json.loads(value[2:])
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(
+            "PO_SESSION starts like an SSID but its auth payload is not valid JSON. "
+            "Replace the GitHub secret with the complete, unmodified DEMO SSID."
+        ) from exc
+    if not isinstance(payload, list) or len(payload) < 2 or payload[0] != "auth":
+        raise RuntimeError("PO_SESSION is not a valid Pocket Option Socket.IO auth array.")
+    auth = payload[1]
+    if not isinstance(auth, dict):
+        raise RuntimeError("PO_SESSION auth data must be a JSON object.")
+    if not auth.get("session"):
+        if auth.get("sessionToken"):
+            raise RuntimeError(
+                "PO_SESSION contains sessionToken, but BinaryOptionsToolsV2 requires "
+                "the Pocket Option SSID auth field named session. Obtain the SDK-compatible "
+                "SSID; do not rename or transform the token manually."
+            )
+        raise RuntimeError("PO_SESSION auth data is missing the required session field.")
+    try:
+        uid = int(auth.get("uid"))
+    except (TypeError, ValueError):
+        raise RuntimeError("PO_SESSION auth data is missing a valid numeric uid.") from None
+    if uid <= 0:
+        raise RuntimeError("PO_SESSION uid must be a positive integer.")
+    if auth.get("isDemo") != 1:
+        raise RuntimeError(
+            "Refusing collection: the SSID itself does not identify a DEMO session "
+            "(isDemo must equal 1). Use a DEMO SSID, not a live-account SSID."
+        )
+    return value
+
+
 def _safe_number(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
@@ -55,8 +100,7 @@ async def collect_demo_account_snapshot(
     env_demo = expected_demo_env if expected_demo_env is not None else os.getenv("PO_IS_DEMO", "")
     if env_demo != "1":
         raise RuntimeError("Refusing collection: PO_IS_DEMO must equal 1.")
-    if not ssid or not ssid.strip():
-        raise RuntimeError("PO_SESSION is not configured.")
+    validated_ssid = _validate_demo_ssid(ssid)
 
     if client_factory is None:
         try:
@@ -65,7 +109,7 @@ async def collect_demo_account_snapshot(
             raise RuntimeError("BinaryOptionsToolsV2 is not installed.") from exc
         client_factory = PocketOptionAsync
 
-    async with client_factory(ssid.strip()) as client:
+    async with client_factory(validated_ssid) as client:
         # In BinaryOptionsToolsV2 this is a synchronous local-state check.
         if client.is_demo() is not True:
             raise RuntimeError("Refusing collection: SDK does not confirm a DEMO account.")
@@ -96,6 +140,7 @@ async def collect_demo_account_snapshot(
             "provider": "BinaryOptionsToolsV2",
             "sdk_demo_confirmed": True,
             "environment_demo_confirmed": True,
+            "ssid_demo_flag_confirmed": True,
             "retrieved_at": retrieved_at,
             "research_only": True,
             "trading_enabled": False,
