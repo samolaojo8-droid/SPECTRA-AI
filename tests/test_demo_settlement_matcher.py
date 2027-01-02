@@ -90,3 +90,19 @@ def test_profit_fallback_maps_outcome_when_platform_result_missing():
     raw["profit"] = -1.0
     report = match_demo_settlements([signal()], snapshot([raw]))
     assert report["matched_trades"][0]["outcome"] == "LOSS"
+
+
+def test_epoch_parser_normalizes_milliseconds():
+    from research.demo_settlement_matcher import _epoch
+
+    assert _epoch(1800000060000) == 1800000060
+
+
+def test_matcher_emits_flat_autopsy_input_record():
+    report = match_demo_settlements([signal()], snapshot([deal()]))
+    row = report["autopsy_input_records"][0]
+
+    assert row["outcome"] == "WIN"
+    assert row["strategy_family"] == "original_four_indicator_confluence"
+    assert row["diagnostics"]["rsi14"] == 58.0
+    assert row["platform_settlement_verified"] is True
