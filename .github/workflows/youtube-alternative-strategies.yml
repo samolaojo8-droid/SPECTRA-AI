@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: integration/binaryoptionstoolsv2
+          ref: research/youtube-alternative-strategies
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -36,7 +36,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: spectra-bov2-history-diagnostic-53258021137
-          run-id: ${{ inputs.source_run_id }}
+          run-id: 53258021137
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: artifacts/source
       - name: Locate candle directory
