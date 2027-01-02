@@ -106,3 +106,9 @@ def test_matcher_emits_flat_autopsy_input_record():
     assert row["strategy_family"] == "original_four_indicator_confluence"
     assert row["diagnostics"]["rsi14"] == 58.0
     assert row["platform_settlement_verified"] is True
+
+
+def test_epoch_parser_normalizes_numeric_millisecond_strings():
+    from research.demo_settlement_matcher import _epoch
+
+    assert _epoch("1800000060000") == 1800000060
