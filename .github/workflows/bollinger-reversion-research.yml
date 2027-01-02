@@ -48,9 +48,13 @@ jobs:
           path: artifacts/source
 
       - name: Verify downloaded dataset depth and coverage
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.artifact_name }}
         run: |
           python - <<'PY'
           import json
+          import os
           from pathlib import Path
 
           files = sorted(Path("artifacts/source/candles").glob("*.json"))
@@ -62,8 +66,8 @@ jobs:
               candles = payload.get("candles", [])
               counts.append((path.name, len(candles)))
           short = [(name, count) for name, count in counts if count < 1000]
-          print(f"Source run: ${{ inputs.source_run_id }}")
-          print(f"Artifact: ${{ inputs.artifact_name }}")
+          print(f"Source run: {os.environ['SOURCE_RUN_ID']}")
+          print(f"Artifact: {os.environ['SOURCE_ARTIFACT_NAME']}")
           print(f"Candle files: {len(counts)}")
           print(f"Minimum candles in any file: {min(count for _, count in counts)}")
           print(f"Maximum candles in any file: {max(count for _, count in counts)}")
