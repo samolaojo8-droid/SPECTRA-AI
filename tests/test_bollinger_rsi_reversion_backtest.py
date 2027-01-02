@@ -104,3 +104,14 @@ def test_periods_keep_signals_and_expiries_inside_their_boundaries():
     assert development["paired_signal_count"] == 1
     assert holdout["paired_signal_count"] == 3
     assert holdout["first_signal_timestamp"] == rows[294]["time"]
+
+
+def test_history_depth_gate_rejects_shorter_old_dataset():
+    rows = make_rows(420)
+    payload = {"timeframe": "1m", "symbol": "TEST", "market": "OTC", "candles": rows}
+    try:
+        experiment.evaluate_asset(payload, minimum_candles=1000)
+    except ValueError as exc:
+        assert "at least 1000 are required" in str(exc)
+    else:
+        raise AssertionError("Short history must not pass the 1,000-candle gate.")
