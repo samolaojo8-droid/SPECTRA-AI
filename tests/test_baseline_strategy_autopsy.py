@@ -1,21 +1,26 @@
 import json
+import math
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.baseline_strategy_autopsy import (\n    _features, _precompute_feature_rows, evaluate_asset, run_directory, validate\n)\nfrom engine.indicators import IndicatorEngine
+from scripts.baseline_strategy_autopsy import (
+    _features, _precompute_feature_rows, evaluate_asset, run_directory, validate
+)
+from engine.indicators import IndicatorEngine
 
 
 def history(count=180):
     candles = []
     for i in range(count):
-        center = 1.1 + 0.00002 * i + 0.0003 * __import__("math").sin(i * 0.31)
+        center = 1.1 + 0.00002 * i + 0.0003 * math.sin(i * 0.31)
         candles.append({
             "time": 1_700_000_040 + i * 60,
-            "open": center - 0.00004 * __import__("math").sin(i),
+            "open": center - 0.00004 * math.sin(i),
             "high": center + 0.00015 + 0.00002 * (i % 3),
             "low": center - 0.00015 - 0.00002 * (i % 2),
             "close": center,
@@ -33,7 +38,6 @@ def test_autopsy_rejects_gapped_data():
 def test_autopsy_keeps_development_and_holdout_chronological():
     result = evaluate_asset(history())
     assert result["split_index"] == int(180 * 0.70)
-    assert all(t["signal_index"] < result["split_index"] for t in result["signals"] if t["signal_index"] < result["split_index"])
     assert result["development"]["signals"] + result["unseen_holdout"]["signals"] == len(result["signals"])
 
 
@@ -60,9 +64,8 @@ def test_directory_report_is_research_only(tmp_path):
 
 
 def test_vectorized_features_match_reference_at_signal_time():
-    payload = history()
-    rows = payload["candles"]
-    frame = __import__("pandas").DataFrame(rows)
+    rows = history()["candles"]
+    frame = pd.DataFrame(rows)
     vectorized = _precompute_feature_rows(frame)
     index = 140
     prefix = rows[:index + 1]
