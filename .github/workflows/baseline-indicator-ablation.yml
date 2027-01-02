@@ -4,6 +4,10 @@ on:
   pull_request:
     branches:
       - "integration/**"
+    paths:
+      - "scripts/baseline_indicator_ablation.py"
+      - "tests/test_baseline_indicator_ablation.py"
+      - ".github/workflows/baseline-indicator-ablation.yml"
   workflow_dispatch:
     inputs:
       source_run_id:

@@ -1,0 +1,74 @@
+name: SPECTRA-AI Baseline Filter and Entry Timing Research
+
+on:
+  push:
+    branches:
+      - "research/baseline-filter-timing"
+  pull_request:
+    branches:
+      - "integration/**"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  filter-and-timing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout research implementation
+        uses: actions/checkout@v4
+        with:
+          ref: research/baseline-filter-timing
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip pandas numpy pytest
+
+      - name: Run filter and timing tests
+        run: pytest tests/test_baseline_filter_timing.py -q
+
+      - name: Download original 1,500-candle source data
+        uses: actions/download-artifact@v4
+        with:
+          name: spectra-bov2-history-diagnostic-53258021137
+          run-id: "53258021137"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: artifacts/source
+
+      - name: Download baseline autopsy report
+        uses: actions/download-artifact@v4
+        with:
+          name: spectra-baseline-strategy-autopsy-53291667960
+          run-id: "53291667960"
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: artifacts/autopsy
+
+      - name: Evaluate single development-selected filter
+        run: |
+          python scripts/baseline_filter_candidate_evaluation.py \
+            --input artifacts/autopsy/report.json \
+            --output artifacts/filter-evaluation/report.json
+
+      - name: Evaluate immediate and delayed entry timing
+        run: |
+          python scripts/baseline_entry_timing_research.py \
+            --input-dir artifacts/source/candles \
+            --output artifacts/entry-timing/report.json
+
+      - name: Upload filter and timing reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-baseline-filter-timing-${{ github.run_id }}
+          path: |\n            artifacts/filter-evaluation/\n            artifacts/entry-timing/
+          if-no-files-found: warn
+          retention-days: 30
