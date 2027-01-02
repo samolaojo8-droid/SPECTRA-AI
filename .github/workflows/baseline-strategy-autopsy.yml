@@ -1,6 +1,9 @@
 name: SPECTRA-AI Production Baseline Strategy Autopsy
 
 on:
+  push:
+    branches:
+      - "research/baseline-strategy-autopsy"
   pull_request:
     branches:
       - "integration/**"
