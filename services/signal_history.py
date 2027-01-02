@@ -3,12 +3,13 @@
 Records are observations, not trade instructions or broker orders. Outcomes remain
 UNVERIFIED until independently confirmed from matching Pocket Option DEMO data.
 """
+import json
 import math
 import os
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, Index, Integer, String, Text, create_engine, select
+from sqlalchemy import DateTime, Float, Index, Integer, String, Text, create_engine, select, inspect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -40,6 +41,9 @@ class SignalRecord(SignalBase):
     expiry_price: Mapped[float | None] = mapped_column(Float, nullable=True)
     outcome: Mapped[str] = mapped_column(String(24), nullable=False, default="UNVERIFIED")
     verification_note: Mapped[str] = mapped_column(Text, nullable=False, default="Awaiting matching Pocket Option DEMO entry and expiry prices.")
+    diagnostics_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    strategy_family: Mapped[str] = mapped_column(String(80), nullable=False, default="unknown")
+    qualification_score: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
 
@@ -61,6 +65,20 @@ class SignalHistoryRepository:
             raise ValueError("Signal history supports SQLite and PostgreSQL only.")
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False)
         SignalBase.metadata.create_all(self.engine)
+        # create_all does not migrate existing Railway databases. Add only the
+        # nullable/defaulted research columns when absent; preserve existing rows.
+        existing = {column["name"] for column in inspect(self.engine).get_columns("signal_history_records")}
+        migrations = {
+            "diagnostics_json": "TEXT",
+            "strategy_family": "VARCHAR(80) NOT NULL DEFAULT 'unknown'",
+            "qualification_score": "INTEGER",
+        }
+        with self.engine.begin() as connection:
+            for name, sql_type in migrations.items():
+                if name not in existing:
+                    connection.exec_driver_sql(
+                        f"ALTER TABLE signal_history_records ADD COLUMN {name} {sql_type}"
+                    )
 
     @staticmethod
     def _positive(value, field):
@@ -76,7 +94,8 @@ class SignalHistoryRepository:
 
     def record_signal(self, *, chat_id, symbol, market, direction, timeframe,
                       expiration, payout_percent, reference_price, quote_timestamp,
-                      planned_entry_at, planned_expiry_at, signal_id=None):
+                      planned_entry_at, planned_expiry_at, signal_id=None,
+                      diagnostics=None, strategy_family="unknown", qualification_score=None):
         market = str(market).strip().upper()
         direction = str(direction).strip().upper()
         symbol = str(symbol).strip().upper()
@@ -94,6 +113,13 @@ class SignalHistoryRepository:
             raise ValueError("Signal timestamps must be timezone-aware datetimes.")
         if planned_expiry_at <= planned_entry_at:
             raise ValueError("Planned expiry must be after planned entry.")
+        if qualification_score is not None:
+            if isinstance(qualification_score, bool) or not isinstance(qualification_score, int) or not 0 <= qualification_score <= 100:
+                raise ValueError("Qualification score must be an integer from 0 to 100.")
+        try:
+            diagnostics_json = json.dumps(diagnostics, ensure_ascii=False, sort_keys=True) if diagnostics is not None else None
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Diagnostics must be JSON-serializable.") from exc
         record = SignalRecord(
             signal_id=str(signal_id or uuid.uuid4()),
             chat_id=str(chat_id),
@@ -109,6 +135,9 @@ class SignalHistoryRepository:
             planned_expiry_at=planned_expiry_at,
             outcome="UNVERIFIED",
             verification_note="Reference quote only. Actual entry and expiry prices have not been independently verified.",
+            diagnostics_json=diagnostics_json,
+            strategy_family=str(strategy_family or "unknown")[:80],
+            qualification_score=qualification_score,
         )
         with self.Session.begin() as session:
             session.add(record)
@@ -124,6 +153,52 @@ class SignalHistoryRepository:
                 .order_by(SignalRecord.created_at.desc(), SignalRecord.id.desc())
                 .limit(limit)
             ).all())
+
+    def autopsy_jsonl(self, *, chat_id, limit=1000):
+        """Export this Telegram chat's signal records as matcher-compatible JSONL."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10000:
+            raise ValueError("Export limit must be between 1 and 10000.")
+        with self.Session() as session:
+            rows = list(session.scalars(
+                select(SignalRecord)
+                .where(SignalRecord.chat_id == str(chat_id))
+                .order_by(SignalRecord.created_at.asc(), SignalRecord.id.asc())
+                .limit(limit)
+            ).all())
+        lines = []
+        for row in rows:
+            diagnostics = json.loads(row.diagnostics_json) if row.diagnostics_json else {
+                "available": False, "reason": "NO_POINT_IN_TIME_DIAGNOSTICS_STORED"
+            }
+            item = {
+                "schema_version": 1,
+                "signal_id": row.signal_id,
+                "record_type": "SPECTRA_LIVE_SIGNAL_OBSERVATION",
+                "symbol": row.symbol,
+                "market": row.market,
+                "direction": row.direction,
+                "timeframe": row.timeframe,
+                "expiration": row.expiration,
+                "payout_percent": row.payout_percent,
+                "reference_price": row.reference_price,
+                "quote_timestamp_utc_epoch": int(row.quote_timestamp.timestamp()),
+                "entry_time_utc_epoch": int(row.planned_entry_at.timestamp()),
+                "expiry_time_utc_epoch": int(row.planned_expiry_at.timestamp()),
+                "outcome": "UNKNOWN",
+                "platform_settlement_verified": False,
+                "strategy": {
+                    "name": row.strategy_family,
+                    "qualification_score": row.qualification_score,
+                    "indicator_snapshot": diagnostics,
+                    "checks": diagnostics.get("strategy_checks", {}),
+                },
+                "diagnostics": diagnostics,
+                "research_only": True,
+                "trading_enabled": False,
+                "orders_placed": False,
+            }
+            lines.append(json.dumps(item, ensure_ascii=False, sort_keys=True))
+        return chr(10).join(lines) + (chr(10) if lines else "")
 
     def close(self):
         self.engine.dispose()
