@@ -1,0 +1,88 @@
+name: SPECTRA-AI Bollinger RSI Mean-Reversion DEMO Research
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: "Successful 1,500-candle DEMO history audit run ID"
+        required: true
+        default: "53258021137"
+        type: string
+      artifact_name:
+        description: "Existing DEMO candle artifact name"
+        required: true
+        default: "spectra-bov2-history-diagnostic-53258021137"
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  research:
+    name: Evaluate independent mean-reversion candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout research implementation
+        uses: actions/checkout@v4
+        with:
+          ref: integration/binaryoptionstoolsv2
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install research dependencies
+        run: python -m pip install --upgrade pip pandas numpy
+
+      - name: Download existing DEMO candle artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: artifacts/source
+
+      - name: Verify downloaded dataset depth and coverage
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          files = sorted(Path("artifacts/source/candles").glob("*.json"))
+          if not files:
+              raise SystemExit("No candle JSON files were downloaded.")
+          counts = []
+          for path in files:
+              payload = json.loads(path.read_text(encoding="utf-8"))
+              candles = payload.get("candles", [])
+              counts.append((path.name, len(candles)))
+          short = [(name, count) for name, count in counts if count < 1000]
+          print(f"Source run: ${{ inputs.source_run_id }}")
+          print(f"Artifact: ${{ inputs.artifact_name }}")
+          print(f"Candle files: {len(counts)}")
+          print(f"Minimum candles in any file: {min(count for _, count in counts)}")
+          print(f"Maximum candles in any file: {max(count for _, count in counts)}")
+          print(f"Total candle rows: {sum(count for _, count in counts)}")
+          if short:
+              raise SystemExit(f"{len(short)} assets have fewer than 1,000 candles; refusing stale/short dataset.")
+          PY
+
+      - name: Run Bollinger RSI ADX mean-reversion experiment
+        run: |
+          python scripts/bollinger_rsi_reversion_backtest.py \
+            --input-dir artifacts/source/candles \
+            --minimum-candles 1000 \
+            --output artifacts/bollinger-rsi-reversion/report.json
+
+      - name: Upload mean-reversion research report
+        uses: actions/upload-artifact@v4
+        with:
+          name: spectra-bollinger-rsi-reversion-${{ github.run_id }}
+          path: artifacts/bollinger-rsi-reversion/report.json
+          if-no-files-found: error
+          retention-days: 30
