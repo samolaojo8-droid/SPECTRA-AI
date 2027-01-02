@@ -52,7 +52,7 @@ def test_existing_database_is_migrated_without_losing_signal_rows(tmp_path):
 
     path = tmp_path / "legacy.sqlite"
     engine = create_engine(f"sqlite:///{path}")
-    engine.exec_driver_sql("""
+    engine.connect().exec_driver_sql("""
         CREATE TABLE signal_history_records (
             id INTEGER PRIMARY KEY,
             signal_id VARCHAR(36) NOT NULL,
@@ -74,7 +74,7 @@ def test_existing_database_is_migrated_without_losing_signal_rows(tmp_path):
             created_at DATETIME NOT NULL
         )
     """)
-    engine.exec_driver_sql("""
+    engine.connect().exec_driver_sql("""
         INSERT INTO signal_history_records
         (id, signal_id, chat_id, symbol, market, direction, timeframe, expiration,
          payout_percent, reference_price, quote_timestamp, planned_entry_at,
