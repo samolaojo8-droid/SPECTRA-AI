@@ -111,6 +111,65 @@ def _features(prefix: list[dict[str, Any]], indicators: dict[str, Any]) -> dict[
     }
 
 
+def _precompute_feature_rows(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    """Calculate all descriptive features once per candle (linear-time pipeline)."""
+    high, low, close, open_ = frame.high, frame.low, frame.close, frame.open
+    previous_close = close.shift(1)
+    true_range = pd.concat(
+        [high - low, (high - previous_close).abs(), (low - previous_close).abs()],
+        axis=1,
+    ).max(axis=1)
+    atr = true_range.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
+    adx = IndicatorEngine.calculate_adx(frame, 14)
+    candle_range = high - low
+    prior_median_range = candle_range.shift(1).rolling(20, min_periods=20).median()
+    move_sum = close.diff().abs().rolling(5, min_periods=5).sum()
+    efficiency = (close - close.shift(5)).abs() / move_sum.replace(0, np.nan)
+
+    index = pd.Series(np.arange(len(frame), dtype=float), index=frame.index)
+    upper = (
+        (high > high.shift(1)) & (high > high.shift(2))
+        & (high > high.shift(-1)) & (high > high.shift(-2))
+    )
+    lower = (
+        (low < low.shift(1)) & (low < low.shift(2))
+        & (low < low.shift(-1)) & (low < low.shift(-2))
+    )
+    # A fractal at j becomes available only at j+2. Shift by two before
+    # forward-filling so each signal sees only already-confirmed structures.
+    upper_index = index.where(upper).shift(2).ffill()
+    lower_index = index.where(lower).shift(2).ffill()
+    upper_price = high.where(upper).shift(2).ffill()
+    lower_price = low.where(lower).shift(2).ffill()
+
+    rows = []
+    for i in range(len(frame)):
+        a = float(atr.iloc[i]) if pd.notna(atr.iloc[i]) else 0.0
+        r = float(candle_range.iloc[i])
+        body = abs(float(close.iloc[i] - open_.iloc[i]))
+        ui = upper_index.iloc[i]
+        li = lower_index.iloc[i]
+        up = float(upper_price.iloc[i]) if pd.notna(upper_price.iloc[i]) else None
+        lp = float(lower_price.iloc[i]) if pd.notna(lower_price.iloc[i]) else None
+        rows.append({
+            "adx14": float(adx.iloc[i]) if pd.notna(adx.iloc[i]) else None,
+            "atr14": a if a > 0 else None,
+            "ema_separation_atr": None,
+            "price_distance_ema20_atr": None,
+            "price_distance_ema50_atr": None,
+            "latest_upper_fractal_age_bars": int(i - ui) if pd.notna(ui) else None,
+            "latest_lower_fractal_age_bars": int(i - li) if pd.notna(li) else None,
+            "latest_upper_fractal_distance_atr": (up - float(close.iloc[i])) / a if up is not None and a > 0 else None,
+            "latest_lower_fractal_distance_atr": (float(close.iloc[i]) - lp) / a if lp is not None and a > 0 else None,
+            "signal_candle_body_fraction": body / r if r > 0 else None,
+            "signal_candle_range_atr": r / a if a > 0 else None,
+            "signal_candle_direction": "BULLISH" if close.iloc[i] > open_.iloc[i] else "BEARISH" if close.iloc[i] < open_.iloc[i] else "DOJI",
+            "range_vs_prior20_median": r / float(prior_median_range.iloc[i]) if pd.notna(prior_median_range.iloc[i]) and prior_median_range.iloc[i] > 0 else None,
+            "directional_efficiency5": float(efficiency.iloc[i]) if pd.notna(efficiency.iloc[i]) else None,
+        })
+    return rows
+
+
 def _band(value: Any, edges: tuple[float, ...], labels: tuple[str, ...]) -> str:
     if value is None or not math.isfinite(float(value)):
         return "UNKNOWN"
@@ -158,6 +217,7 @@ def evaluate_asset(payload: dict[str, Any]) -> dict[str, Any]:
     ema20_series = IndicatorEngine.calculate_ema(frame["close"], 20)
     ema50_series = IndicatorEngine.calculate_ema(frame["close"], 50)
     rsi_series = IndicatorEngine.calculate_rsi(frame["close"], 14)
+    feature_rows = _precompute_feature_rows(frame)
     for i in range(WARMUP - 1, len(rows) - 1):
         price = float(rows[i]["close"])
         ema20, ema50, rsi = (
@@ -186,7 +246,14 @@ def evaluate_asset(payload: dict[str, Any]) -> dict[str, Any]:
         outcome = "PUSH" if expiry == entry else (
             "WIN" if (expiry > entry if direction == "BUY" else expiry < entry) else "LOSS"
         )
-        features = _features(prefix, indicators)
+        features = dict(feature_rows[i])
+        features.update({
+            "ema_separation_atr": abs(ema20 - ema50) / features["atr14"] if features["atr14"] else None,
+            "price_distance_ema20_atr": (price - ema20) / features["atr14"] if features["atr14"] else None,
+            "price_distance_ema50_atr": (price - ema50) / features["atr14"] if features["atr14"] else None,
+            "ema_stack_direction": "BULLISH" if price > ema20 > ema50 else "BEARISH",
+            "ema20": ema20, "ema50": ema50, "rsi14": rsi,
+        })
         records.append({
             "symbol": str(payload.get("symbol", "UNKNOWN")),
             "market": str(payload.get("market", "UNKNOWN")).upper(),
