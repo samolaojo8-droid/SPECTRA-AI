@@ -46,6 +46,7 @@ def test_candidate_families_are_defined_and_no_future_leakage():
         "momentum_continuation", "range_expansion_continuation",
         "wick_rejection_reversal", "efficiency_continuation",
     }
+    assert sum(len(signals) for signals in before.values()) > 0
     for family in before:
         assert [(s["signal_index"], s["direction"]) for s in before[family]
                 if s["signal_index"] < 400] == [
@@ -73,6 +74,10 @@ def test_chronological_holdout_starts_after_split_and_respects_expiry():
     for family in result["unseen_holdout"].values():
         for metrics in family["horizons_minutes"].values():
             assert metrics["signals"] == metrics["wins"] + metrics["losses"] + metrics["pushes"]
+            assert set(metrics["by_volatility_regime"]) == {"LOW", "NORMAL", "HIGH"}
+            assert sum(
+                group["signals"] for group in metrics["by_volatility_regime"].values()
+            ) == metrics["signals"]
     assert split == data[int(len(data) * .70)]["time"]
 
 
