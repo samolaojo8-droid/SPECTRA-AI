@@ -146,11 +146,34 @@ def evaluate_asset(payload: dict[str, Any]) -> dict[str, Any]:
     rows = validate(payload)
     split = int(len(rows) * SPLIT)
     records = []
+    # EMA and RSI are causal recursive/rolling series: calculating them once
+    # over the full chronological array does not introduce future influence.
+    frame = pd.DataFrame(rows)
+    ema20_series = IndicatorEngine.calculate_ema(frame["close"], 20)
+    ema50_series = IndicatorEngine.calculate_ema(frame["close"], 50)
+    rsi_series = IndicatorEngine.calculate_rsi(frame["close"], 14)
     for i in range(WARMUP - 1, len(rows) - 1):
+        price = float(rows[i]["close"])
+        ema20, ema50, rsi = (
+            float(ema20_series.iloc[i]), float(ema50_series.iloc[i]),
+            float(rsi_series.iloc[i])
+        )
+        if not all(math.isfinite(v) for v in (ema20, ema50, rsi)):
+            continue
+        # These are necessary production conditions. Only invoke the full
+        # fractal-structure evaluator when EMA stack and RSI can qualify.
+        if price > ema20 > ema50:
+            direction, rsi_ok = "BUY", 52 <= rsi <= 65
+        elif price < ema20 < ema50:
+            direction, rsi_ok = "SELL", 35 <= rsi <= 48
+        else:
+            continue
+        if not rsi_ok:
+            continue
         prefix = rows[:i+1]
-        indicators = IndicatorEngine.analyze(prefix)
+        indicators = {"price": price, "ema20": ema20, "ema50": ema50, "rsi": rsi}
         strategy = StrategyEngine.analyze(prefix, indicators)
-        if strategy.get("signal") not in {"BUY", "SELL"} or strategy.get("score") != 100:
+        if strategy.get("signal") != direction or strategy.get("score") != 100:
             continue
         entry, expiry = rows[i+1]["open"], rows[i+1]["close"]
         direction = strategy["signal"]
