@@ -294,3 +294,15 @@ def test_pipeline_can_attach_seven_component_candidate_without_changing_baseline
     assert result["seven_component_research"]["production_enabled"] is False
     assert result["seven_component_research"]["trading_enabled"] is False
     strategy.analyze.assert_called_once()
+
+
+def test_pipeline_attaches_point_in_time_diagnostics_for_research_signal():
+    pipeline, _, _, _ = make_pipeline()
+    result = run_async(
+        pipeline.analyze("EURUSD", "NORMAL", "1m", include_research=True)
+    )
+    assert result["diagnostics"]["available"] is True
+    assert result["diagnostics"]["calculation"] == "POINT_IN_TIME_CANDLES_ONLY"
+    assert result["diagnostics"]["rsi14"] == 58
+    assert result["signal"] == "BUY"
+    assert result["seven_component_research"]["trading_enabled"] is False
