@@ -166,7 +166,9 @@ def evaluate_asset(payload: dict[str, Any]) -> dict[str, Any]:
             "entry_price": entry, "expiry_close_proxy": expiry,
             "outcome": outcome, **features,
         })
-    development = [r for r in records if r["signal_index"] < split]
+    development = [r for r in records if r["signal_index"] + 1 < split]
+    # Exclude the signal immediately before the split: its next-bar outcome
+    # would otherwise consume the first holdout candle.
     holdout = [r for r in records if r["signal_index"] >= split]
     return {
         "symbol": str(payload.get("symbol", "UNKNOWN")),
@@ -206,7 +208,7 @@ def evaluate_asset(payload: dict[str, Any]) -> dict[str, Any]:
                 for r in holdout
             ], "volatility_band"),
         },
-        "signals": records,
+        "signals": [r for r in records if r["signal_index"] + 1 < split or r["signal_index"] >= split],
     }
 
 
